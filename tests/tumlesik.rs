@@ -66,10 +66,13 @@ fn simdi() -> i64 {
 
 /// Mimlet sunucusunun vereceği biçimde belirteç.
 fn belirtec_uret(a: &SigningKey, koken: &str, son: i64) -> String {
+    belirtec_hesapla(a, koken, son, "0123456789abcdef")
+}
+
+fn belirtec_hesapla(a: &SigningKey, koken: &str, son: i64, hesap: &str) -> String {
     let n = SAYAC.fetch_add(1, Ordering::SeqCst);
     let nonce = format!("{:0>22}", format!("{}x{n}", std::process::id()));
-    let yuk =
-        format!(r#"{{"v":1,"koken":"{koken}","hesap":"0123456789abcdef","son":{son},"nonce":"{nonce}"}}"#);
+    let yuk = format!(r#"{{"v":1,"koken":"{koken}","hesap":"{hesap}","son":{son},"nonce":"{nonce}"}}"#);
     let mut m = belirtec::IMZA_BAGLAMI.to_vec();
     m.extend_from_slice(yuk.as_bytes());
     format!(
@@ -619,6 +622,38 @@ async fn tiklama_tuzagi_ve_koken_bagi() {
     assert_eq!(r["tamam"], true, "{r}");
     let r = komut(&mut ws, 9, "oku", json!({})).await;
     assert!(r["veri"]["metin"].as_str().unwrap().contains("ad=Moss"), "{r}");
+    p.kapat().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hesap_degisince_profil_ayrilir() {
+    let Some(p) = program_ac(true).await else { return };
+    let sayfa = sayfa_sunucusu().await;
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    el_sik(&mut ws).await;
+    let r = komut(
+        &mut ws,
+        1,
+        "ac",
+        json!({"adres": format!("http://127.0.0.1:{sayfa}/")}),
+    )
+    .await;
+    assert_eq!(r["tamam"], true, "{r}");
+    // Kapanış çerçevesiyle kapatılır (tarayıcının sekme kapanışı gibi). Not: sınamanın istemci soketi programla aynı süreçte
+    // olduğundan ve Chrome bu süreçten başlatıldığından, yalnız soketi bırakmak TCP kapanışını hemen iletmeyebiliyor.
+    let _ = ws.close(None).await;
+    drop(ws);
+    // Başka hesap: önceki hesabın Chrome'u kapanır, sayfası ve profili geçmez.
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    let b = belirtec_hesapla(&anahtar(), KOKEN, simdi() + 120, "fedcba9876543210");
+    gonder(&mut ws, json!({"tur": "merhaba", "surum": 1, "belirtec": b})).await;
+    let h = al(&mut ws).await;
+    assert_eq!(h["tur"], "hazir", "{h}");
+    assert_eq!(h["koken"], Value::Null, "{h}");
+    let r = komut(&mut ws, 2, "oku", json!({})).await;
+    assert_eq!(r["veri"]["adres"], "about:blank", "{r}");
+    assert!(p.profil.join("0123456789abcdef").is_dir());
+    assert!(p.profil.join("fedcba9876543210").is_dir());
     p.kapat().await;
 }
 

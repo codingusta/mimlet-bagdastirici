@@ -165,57 +165,62 @@ async fn baglanti(akim: TcpStream, p: Arc<Paylasilan>) {
 
 type Ws = tokio_tungstenite::WebSocketStream<TcpStream>;
 
+/// Kapanış çerçevesini gönderir; karşı tarafın kapanış yanıtı en çok 1 sn beklenir (yanıt vermeyen istemci yuvayı tutamaz).
 async fn kapat(ws: &mut Ws, kod: u16, neden: &'static str) {
-    let _ = ws
-        .close(Some(CloseFrame {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        ws.close(Some(CloseFrame {
             code: CloseCode::from(kod),
             reason: neden.into(),
-        }))
-        .await;
+        })),
+    )
+    .await;
 }
 
-/// El sıkışma: ilk ileti 5 sn içinde geçerli `merhaba`.
-async fn el_sikis(ws: &mut Ws, origin: &str, p: &Paylasilan) -> bool {
+/// El sıkışma: ilk ileti 5 sn içinde geçerli `merhaba`. Geçerse belirtecin hesap özeti.
+async fn el_sikis(ws: &mut Ws, origin: &str, p: &Paylasilan) -> Option<String> {
     let ilk = tokio::time::timeout(Duration::from_millis(EL_SIKISMA_MS), ws.next()).await;
     let metin = match ilk {
         Err(_) => {
             kayit::olay("el_sikisma", "zaman_asimi");
             kapat(ws, kapanis::ZAMAN_ASIMI, "zaman_asimi").await;
-            return false;
+            return None;
         }
         Ok(Some(Ok(Message::Text(m)))) => m,
         Ok(_) => {
             kayit::olay("el_sikisma", "ileti_gecersiz");
             kapat(ws, kapanis::ILETI_GECERSIZ, "ileti_gecersiz").await;
-            return false;
+            return None;
         }
     };
     let Ok(m) = serde_json::from_str::<Merhaba>(metin.as_str()) else {
         kayit::olay("el_sikisma", "ileti_gecersiz");
         kapat(ws, kapanis::ILETI_GECERSIZ, "ileti_gecersiz").await;
-        return false;
+        return None;
     };
     if m.tur != "merhaba" {
         kayit::olay("el_sikisma", "ileti_gecersiz");
         kapat(ws, kapanis::ILETI_GECERSIZ, "ileti_gecersiz").await;
-        return false;
+        return None;
     }
     if m.surum != SURUM {
         kayit::olay("el_sikisma", "surum");
         kapat(ws, kapanis::SURUM, "surum").await;
-        return false;
+        return None;
     }
-    if p.dogrulayici
+    let sonuc = p
+        .dogrulayici
         .lock()
         .await
-        .dogrula(&m.belirtec, origin, simdi_sn())
-        .is_err()
-    {
-        kayit::olay("el_sikisma", "belirtec_gecersiz");
-        kapat(ws, kapanis::BELIRTEC_GECERSIZ, "belirtec_gecersiz").await;
-        return false;
+        .dogrula(&m.belirtec, origin, simdi_sn());
+    match sonuc {
+        Ok(e) => Some(e.hesap),
+        Err(_) => {
+            kayit::olay("el_sikisma", "belirtec_gecersiz");
+            kapat(ws, kapanis::BELIRTEC_GECERSIZ, "belirtec_gecersiz").await;
+            None
+        }
     }
-    true
 }
 
 /// Süren komut.
@@ -225,9 +230,10 @@ struct Suren {
 }
 
 async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
-    if !el_sikis(&mut ws, &origin, &p).await {
+    let Some(hesap) = el_sikis(&mut ws, &origin, &p).await else {
         return;
-    }
+    };
+    p.tarayici.hesabi_ayarla(&hesap).await;
     let hazir = Giden::Hazir {
         surum: SURUM,
         program: crate::SURUM,

@@ -103,6 +103,8 @@ pub struct Tarayici {
     koken: watch::Sender<Option<String>>,
     /// Belge isteğini engelleyen denetimin son kodu (`ac` bekler ve okur).
     engel: Arc<std::sync::Mutex<Option<&'static str>>>,
+    /// Son eşleşen Mimlet hesabının kısa özeti (belirteçten): her hesabın Chrome profili ayrıdır (güvenlik denetimi G2-1).
+    hesap: std::sync::Mutex<Option<String>>,
 }
 
 /// Chrome'un standart kurulum yolları.
@@ -182,7 +184,25 @@ impl Tarayici {
             acik: Mutex::new(None),
             koken,
             engel: Arc::new(std::sync::Mutex::new(None)),
+            hesap: std::sync::Mutex::new(None),
         })
+    }
+
+    /// El sıkışmada doğrulanan hesap. Hesap değişince önceki hesabın Chrome'u kapatılır; sonraki komut o hesabın kendi
+    /// profiliyle (`<profil>\<hesap>`) açılır: bir hesabın çerezleri, oturumları ve açık sayfası öteki hesaba geçmez.
+    pub async fn hesabi_ayarla(&self, hesap: &str) {
+        let onceki = self.hesap.lock().ok().and_then(|h| h.clone());
+        if onceki.as_deref() == Some(hesap) {
+            return;
+        }
+        if onceki.is_some() {
+            self.kapat().await;
+            self.koken.send_replace(None);
+            kayit::olay("hesap", "degisti");
+        }
+        if let Ok(mut h) = self.hesap.lock() {
+            *h = Some(hesap.to_string());
+        }
     }
 
     /// `127.0.0.1` sayfalarına izin var mı (yalnız sınama derlemesi).
@@ -226,7 +246,12 @@ impl Tarayici {
     }
 
     async fn chrome_ac(&self) -> Result<Acik, TarayiciHata> {
-        let profil = &self.ayar.profil;
+        // Hesabın özeti belirteçte doğrulanmış 16 onaltılık karakterdir (yol bileşeni olarak güvenli).
+        let hesap = self.hesap.lock().ok().and_then(|h| h.clone());
+        let profil = &match hesap {
+            Some(h) => self.ayar.profil.join(h),
+            None => self.ayar.profil.clone(),
+        };
         if kullanicinin_profili(profil) {
             return Err(TarayiciHata::ChromeAcilamadi);
         }
@@ -497,19 +522,18 @@ impl Tarayici {
             .to_string())
     }
 
-    /// Programın açtığı Chrome'u kapatır (programdan çıkarken).
+    /// Mimlet Chrome'unu kapatır (programdan çıkarken ya da hesap değişince); yeniden bağlanılan Chrome da kapatılır.
     pub async fn kapat(&self) {
         let mut kilit = self.acik.lock().await;
-        if let Some(mut a) = kilit.take()
-            && let Some(c) = a.cocuk.as_mut()
-        {
+        if let Some(mut a) = kilit.take() {
             let _ = a
                 .cdp
                 .cagir_sureli("Browser.close", json!({}), None, Duration::from_secs(3))
                 .await;
-            if tokio::time::timeout(Duration::from_secs(3), c.wait())
-                .await
-                .is_err()
+            if let Some(c) = a.cocuk.as_mut()
+                && tokio::time::timeout(Duration::from_secs(3), c.wait())
+                    .await
+                    .is_err()
             {
                 let _ = c.start_kill();
             }

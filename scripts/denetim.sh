@@ -74,7 +74,7 @@ done)
 if [ -n "$spdx_eksik" ]; then printf '%s\n' "$spdx_eksik"; kaldi "SPDX satırı eksik"; else echo "tamam"; fi
 
 adim "sır ve kişisel bilgi taraması"
-desen='-----BEGIN [A-Z ]*PRIVATE KEY-----|MC4CAQAwBQYDK2VwBCIE[A-Za-z0-9+/]{20,}|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|xox[abprs]-[A-Za-z0-9-]{10,}|BAGDASTIRICI_IMZA_ANAHTARI=[^[:space:]]+|[A-Za-z]:[\\/]+Users[\\/]|/home/[a-z]+/|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+desen='-----BEGIN [A-Z ]*PRIVATE KEY-----|BQYDK2VwBCIE[A-Za-z0-9+/]{40,}|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|xox[abprs]-[A-Za-z0-9-]{10,}|BAGDASTIRICI_IMZA_ANAHTARI=[^[:space:]]+|[A-Za-z]:[\\/]+Users[\\/]|/home/[a-z]+/|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 izinli='users\.noreply\.github\.com|@example\.(com|test)|@ornek\.example'
 bulunan=""
 tarama_hatasi=0

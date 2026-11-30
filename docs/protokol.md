@@ -18,6 +18,8 @@ etmez.
 
 - İzin listesi: `http://localhost:5173` (geliştirme) ve `http://localhost:4173` (önizleme). Yayın kökeni yayın kararıyla
   eklenir. Sınama derlemesi `--ek-koken` ile ek köken alır; yayın derlemesinde bu bayrak yoktur.
+- Belirteci geçerli bağlantının hesabı (`hesap`) değişirse program önceki hesabın Chrome'unu kapatır; her hesabın Chrome profili
+  ayrıdır (bir hesabın çerezleri, oturumları ve açık sayfası öteki hesaba geçmez).
 - İletiler UTF-8 JSON metin çerçeveleridir. İstemciden gelen bir ileti en çok 32 KiB'tır. Bilinmeyen alan kabul edilmez.
 
 ## 2. El sıkışma ve eşleşme belirteci
