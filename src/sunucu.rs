@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Mimlet'in bağlandığı WebSocket sunucusu (ADR 0010 madde 2; protokol v1).
+//!
+//! - Yalnız `127.0.0.1`'de dinler. Yükseltmeden önce: yol `/`, `Host` bu programın adresi, `Origin` izin listesinde
+//!   birebir; değilse HTTP 403 (yol yanlışsa 404) ve bağlantı kurulmaz (T-4). Aynı anda tek Mimlet bağlantısı (409).
+//! - Gelen ileti en çok `ILETI_EN_COK` bayttır. İlk ileti 5 sn içinde geçerli belirteçli `merhaba` olmalıdır.
+//! - Komutlar sırayla yürür; süren komut varken gelen komut `mesgul` alır, `durdur` süren komutu keser.
+
+use crate::belirtec::Dogrulayici;
+use crate::chrome::Tarayici;
+use crate::kayit;
+use crate::koken;
+use crate::komutlar::{self, Iptal};
+use crate::protokol::{
+    BosArg, EL_SIKISMA_MS, Giden, ILETI_EN_COK, KomutIletisi, Merhaba, NO_EN_COK, SURUM, kapanis,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex, Semaphore, mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+/// Aynı anda el sıkışmadaki ya da açık en çok TCP bağlantısı.
+const EN_COK_BAGLANTI: usize = 16;
+
+/// Sunucunun paylaşılan durumu.
+pub struct Paylasilan {
+    pub port: u16,
+    pub kokenler: Vec<String>,
+    pub dogrulayici: Mutex<Dogrulayici>,
+    pub tarayici: Arc<Tarayici>,
+    mesgul: Arc<AtomicBool>,
+}
+
+impl Paylasilan {
+    pub fn yeni(
+        port: u16,
+        kokenler: Vec<String>,
+        dogrulayici: Dogrulayici,
+        tarayici: Arc<Tarayici>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            port,
+            kokenler,
+            dogrulayici: Mutex::new(dogrulayici),
+            tarayici,
+            mesgul: Arc::new(AtomicBool::new(false)),
+        })
+    }
+}
+
+/// Tek bağlantı yuvası: bırakılınca yuva boşalır.
+struct Yuva(Arc<AtomicBool>);
+
+impl Drop for Yuva {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn simdi_sn() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn ret_yaniti(durum: StatusCode) -> ErrorResponse {
+    let mut y = ErrorResponse::new(None);
+    *y.status_mut() = durum;
+    y
+}
+
+/// Bağlantıları kabul eder; `kapat` gelince durur.
+pub async fn dinle(dinleyici: TcpListener, p: Arc<Paylasilan>, mut kapat: oneshot::Receiver<()>) {
+    let sinir = Arc::new(Semaphore::new(EN_COK_BAGLANTI));
+    loop {
+        tokio::select! {
+            _ = &mut kapat => break,
+            r = dinleyici.accept() => {
+                let Ok((akim, uzak)) = r else { continue };
+                if !uzak.ip().is_loopback() {
+                    continue;
+                }
+                let Ok(izin) = sinir.clone().try_acquire_owned() else {
+                    kayit::olay("baglanti_reddedildi", "cok_baglanti");
+                    continue;
+                };
+                let p = p.clone();
+                tokio::spawn(async move {
+                    let _izin = izin;
+                    baglanti(akim, p).await;
+                });
+            }
+        }
+    }
+}
+
+// Geri çağrının hata türü (`ErrorResponse`) tungstenite'in `Callback` sözleşmesidir.
+#[allow(clippy::result_large_err)]
+async fn baglanti(akim: TcpStream, p: Arc<Paylasilan>) {
+    let yuva_hucresi: Arc<std::sync::Mutex<Option<(Yuva, String)>>> = Arc::new(std::sync::Mutex::new(None));
+    let hucre = yuva_hucresi.clone();
+    let pp = p.clone();
+    let geri_cagri = move |istek: &Request, yanit: Response| -> Result<Response, ErrorResponse> {
+        if istek.uri().path() != "/" || istek.uri().query().is_some() {
+            kayit::olay("baglanti_reddedildi", "yol");
+            return Err(ret_yaniti(StatusCode::NOT_FOUND));
+        }
+        let host = istek
+            .headers()
+            .get("host")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if !koken::host_gecerli(host, pp.port) {
+            kayit::olay("baglanti_reddedildi", "host");
+            return Err(ret_yaniti(StatusCode::FORBIDDEN));
+        }
+        let origin_sayisi = istek.headers().get_all("origin").iter().count();
+        let origin = istek
+            .headers()
+            .get("origin")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if origin_sayisi != 1 || !koken::koken_izinli(origin, &pp.kokenler) {
+            kayit::olay("baglanti_reddedildi", "koken");
+            return Err(ret_yaniti(StatusCode::FORBIDDEN));
+        }
+        if pp
+            .mesgul
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            kayit::olay("baglanti_reddedildi", "mesgul");
+            return Err(ret_yaniti(StatusCode::CONFLICT));
+        }
+        if let Ok(mut h) = hucre.lock() {
+            *h = Some((Yuva(pp.mesgul.clone()), origin.to_string()));
+        }
+        Ok(yanit)
+    };
+    let ayar = WebSocketConfig::default()
+        .max_message_size(Some(ILETI_EN_COK))
+        .max_frame_size(Some(ILETI_EN_COK));
+    let ws = tokio::time::timeout(
+        Duration::from_millis(EL_SIKISMA_MS),
+        tokio_tungstenite::accept_hdr_async_with_config(akim, geri_cagri, Some(ayar)),
+    )
+    .await;
+    let alinan = yuva_hucresi.lock().ok().and_then(|mut h| h.take());
+    let (Ok(Ok(ws)), Some((yuva, origin))) = (ws, alinan) else {
+        return;
+    };
+    oturum(ws, origin, p).await;
+    drop(yuva);
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<TcpStream>;
+
+async fn kapat(ws: &mut Ws, kod: u16, neden: &'static str) {
+    let _ = ws
+        .close(Some(CloseFrame {
+            code: CloseCode::from(kod),
+            reason: neden.into(),
+        }))
+        .await;
+}
+
+/// El sıkışma: ilk ileti 5 sn içinde geçerli `merhaba`.
+async fn el_sikis(ws: &mut Ws, origin: &str, p: &Paylasilan) -> bool {
+    let ilk = tokio::time::timeout(Duration::from_millis(EL_SIKISMA_MS), ws.next()).await;
+    let metin = match ilk {
+        Err(_) => {
+            kayit::olay("el_sikisma", "zaman_asimi");
+            kapat(ws, kapanis::ZAMAN_ASIMI, "zaman_asimi").await;
+            return false;
+        }
+        Ok(Some(Ok(Message::Text(m)))) => m,
+        Ok(_) => {
+            kayit::olay("el_sikisma", "ileti_gecersiz");
+            kapat(ws, kapanis::ILETI_GECERSIZ, "ileti_gecersiz").await;
+            return false;
+        }
+    };
+    let Ok(m) = serde_json::from_str::<Merhaba>(metin.as_str()) else {
+        kayit::olay("el_sikisma", "ileti_gecersiz");
+        kapat(ws, kapanis::ILETI_GECERSIZ, "ileti_gecersiz").await;
+        return false;
+    };
+    if m.tur != "merhaba" {
+        kayit::olay("el_sikisma", "ileti_gecersiz");
+        kapat(ws, kapanis::ILETI_GECERSIZ, "ileti_gecersiz").await;
+        return false;
+    }
+    if m.surum != SURUM {
+        kayit::olay("el_sikisma", "surum");
+        kapat(ws, kapanis::SURUM, "surum").await;
+        return false;
+    }
+    if p.dogrulayici
+        .lock()
+        .await
+        .dogrula(&m.belirtec, origin, simdi_sn())
+        .is_err()
+    {
+        kayit::olay("el_sikisma", "belirtec_gecersiz");
+        kapat(ws, kapanis::BELIRTEC_GECERSIZ, "belirtec_gecersiz").await;
+        return false;
+    }
+    true
+}
+
+/// Süren komut.
+struct Suren {
+    no: u64,
+    iptal: watch::Sender<bool>,
+}
+
+async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
+    if !el_sikis(&mut ws, &origin, &p).await {
+        return;
+    }
+    let hazir = Giden::Hazir {
+        surum: SURUM,
+        program: crate::SURUM,
+        koken: p.tarayici.koken(),
+    };
+    if ws.send(Message::text(hazir.json())).await.is_err() {
+        return;
+    }
+    kayit::durum("Mimlet bağlandı.", "Mimlet connected.");
+    let (mut yazici, mut okuyucu) = ws.split();
+    let (giden_tx, mut giden_rx) = mpsc::unbounded_channel::<Giden>();
+    let yazma = tokio::spawn(async move {
+        while let Some(g) = giden_rx.recv().await {
+            if yazici.send(Message::text(g.json())).await.is_err() {
+                break;
+            }
+        }
+        let _ = yazici.close().await;
+    });
+    let mut koken_rx = p.tarayici.koken_izle();
+    koken_rx.mark_unchanged();
+    let (bitti_tx, mut bitti_rx) = mpsc::unbounded_channel::<u64>();
+    let mut suren: Option<Suren> = None;
+    loop {
+        tokio::select! {
+            ileti = okuyucu.next() => {
+                let metin = match ileti {
+                    Some(Ok(Message::Text(m))) => m,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                };
+                let Ok(k) = serde_json::from_str::<KomutIletisi>(metin.as_str()) else {
+                    kayit::olay("komut", "ileti_gecersiz");
+                    break;
+                };
+                if k.tur != "komut" || k.no == 0 || k.no > NO_EN_COK {
+                    kayit::olay("komut", "ileti_gecersiz");
+                    break;
+                }
+                if k.komut == "durdur" {
+                    let gecerli = serde_json::from_value::<BosArg>(k.argumanlar).is_ok();
+                    let g = if !gecerli {
+                        Giden::hata(k.no, "arguman")
+                    } else {
+                        let durdurulan = suren.as_ref().map(|s| s.iptal.send(true).is_ok()).unwrap_or(false);
+                        Giden::tamam(k.no, json!({ "durdurulan": durdurulan }))
+                    };
+                    let _ = giden_tx.send(g);
+                    continue;
+                }
+                if suren.is_some() {
+                    let _ = giden_tx.send(Giden::hata(k.no, "mesgul"));
+                    continue;
+                }
+                let (iptal_tx, mut iptal) = Iptal::yeni();
+                suren = Some(Suren { no: k.no, iptal: iptal_tx });
+                let (tarayici, tx, bitti) = (p.tarayici.clone(), giden_tx.clone(), bitti_tx.clone());
+                tokio::spawn(async move {
+                    let g = match komutlar::yurut(&tarayici, &k.komut, k.argumanlar, &mut iptal).await {
+                        Ok(veri) => Giden::tamam(k.no, veri),
+                        Err(kod) => {
+                            kayit::olay("komut_hatasi", kod);
+                            Giden::hata(k.no, kod)
+                        }
+                    };
+                    let _ = tx.send(g);
+                    let _ = bitti.send(k.no);
+                });
+            }
+            Some(no) = bitti_rx.recv() => {
+                if suren.as_ref().is_some_and(|s| s.no == no) {
+                    suren = None;
+                }
+            }
+            Ok(()) = koken_rx.changed() => {
+                let koken = koken_rx.borrow_and_update().clone();
+                let _ = giden_tx.send(Giden::Sayfa { koken });
+            }
+        }
+    }
+    if let Some(s) = suren.take() {
+        let _ = s.iptal.send(true);
+    }
+    drop(giden_tx);
+    let _ = yazma.await;
+    kayit::durum("Mimlet bağlantısı kapandı.", "Mimlet disconnected.");
+}
