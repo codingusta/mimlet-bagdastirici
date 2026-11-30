@@ -3,13 +3,12 @@
 ## Araç zinciri
 
 - Rust `rust-toolchain.toml`'daki sürüm (rustfmt ve clippy ile). İlk sürüm Windows içindir.
-- Windows GNU araç zinciri (`x86_64-pc-windows-gnu`) C derleyicisi ve assembler olmadan da çalışır; bu yüzden:
+- Windows GNU araç zinciri (`x86_64-pc-windows-gnu`):
   - C kodlu crate kullanılmaz (`ring`, `aws-lc-rs`, `openssl`; `deny.toml`'da yasak). Program TLS kullanmaz: Mimlet'e
     `ws://127.0.0.1`, Chrome'a `ws://127.0.0.1` ile bağlanır.
-  - `raw-dylib` kullanan sürümler derlenmez (`windows-sys` 0.61, `getrandom` 0.3.2 ve sonrası; `dlltool` bir assembler
-    ister). `tokio` 1.47 LTS çizgisi kullanılır ve `Cargo.lock`'ta `mio` 1.0.4, `socket2` 0.6.2, `getrandom` 0.3.1
-    sabittir (`windows-sys` 0.59/0.60, hazır içe aktarma kitaplıkları). Bilgisayarda MinGW-w64 ya da MSVC araç zinciri
-    kurulunca bu sabitleme kaldırılabilir (`cargo update`).
+  - `raw-dylib` kullanan bağımlılıklar (`windows-sys` 0.61) `dlltool` ve bir assembler ister: MinGW-w64 (ör. WinLibs)
+    kurulu ve `bin` klasörü PATH'te olmalıdır. `tokio` 1.54 ve sonrası kullanılır (RUSTSEC-2026-0386; 1.47 çizgisinde
+    düzeltme yok).
 
 ## Derleme
 

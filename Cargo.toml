@@ -7,12 +7,11 @@ publish = false
 
 description = "Mimlet bağdaştırıcısı: Mimlet karakterlerinin bu bilgisayardaki Chrome'u kullanması için yerel program"
 
-# Windows GNU araç zincirinde C derleyicisi ve assembler yoktur: C kodlu crate (ring, aws-lc-rs, openssl) ve raw-dylib
-# kullanan crate (windows-sys 0.61, getrandom 0.3.2+; dlltool assembler ister) derlenmez. Bu yüzden tokio 1.47 LTS
-# çizgisi ve Cargo.lock'ta mio 1.0.4, socket2 0.6.2, getrandom 0.3.1 (windows-sys 0.59/0.60, hazır içe aktarma
-# kitaplıkları). Ayrıntı ve sabitlemenin kaldırılması: docs/gelistirme.md.
+# Windows GNU araç zincirinde raw-dylib kullanan crate'ler (windows-sys 0.61) dlltool ve assembler ister: MinGW-w64
+# PATH'te olmalıdır. C kodlu crate (ring, aws-lc-rs, openssl) kullanılmaz (deny.toml). Ayrıntı: docs/gelistirme.md.
+# tokio 1.54+: RUSTSEC-2026-0386 düzeltmesi (1.47 çizgisinde düzeltme yok).
 [dependencies]
-tokio ={ version = "~1.47", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "process", "signal"] }
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "process", "signal"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 serde = { version = "1", features = ["derive"] }
