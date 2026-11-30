@@ -236,8 +236,7 @@ impl Tarayici {
         if let Some(adres) = port_dosyasi_oku(&port_dosyasi)
             && let Ok(cdp) = Cdp::baglan(&adres).await
         {
-            cdp.cagir("Target.setDiscoverTargets", json!({ "discover": true }), None)
-                .await?;
+            tarayici_ayarla(&cdp).await?;
             kayit::olay("chrome", "yeniden_baglandi");
             return Ok(Acik {
                 cdp,
@@ -278,8 +277,7 @@ impl Tarayici {
         let cdp = Cdp::baglan(&adres)
             .await
             .map_err(|_| TarayiciHata::ChromeAcilamadi)?;
-        cdp.cagir("Target.setDiscoverTargets", json!({ "discover": true }), None)
-            .await?;
+        tarayici_ayarla(&cdp).await?;
         kayit::olay("chrome", "acildi");
         Ok(Acik {
             cdp,
@@ -291,30 +289,34 @@ impl Tarayici {
 
     async fn sekme_ac(&self, acik: &mut Acik) -> Result<Sekme, TarayiciHata> {
         let cdp = acik.cdp.clone();
-        // Programın başlattığı Chrome'un açılıştaki boş sekmesi programındır; yalnız bir kez benimsenir.
-        let mut hedef = None;
+        // Program her zaman kendi sekmesini açar (Chrome hazır olduktan sonra). Programın başlattığı Chrome'un açılıştaki boş
+        // sekmesi benimsenmez, kapatılır: açılış sürerken benimsenen sekmede ilk gezinmenin yükleme olayı kaybolabiliyordu
+        // (soğuk açılışta `zaman_asimi`).
+        let mut acilistaki = Vec::new();
         if !acik.ilk_sekme_alindi {
             acik.ilk_sekme_alindi = true;
             let r = cdp.cagir("Target.getTargets", json!({}), None).await?;
-            let sayfalar: Vec<&Value> = r["targetInfos"]
+            acilistaki = r["targetInfos"]
                 .as_array()
-                .map(|d| d.iter().filter(|t| t["type"] == "page").collect())
+                .map(|d| {
+                    d.iter()
+                        .filter(|t| t["type"] == "page" && t["url"] == "about:blank")
+                        .filter_map(|t| t["targetId"].as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
-            if let [tek] = sayfalar.as_slice()
-                && tek["url"] == "about:blank"
-            {
-                hedef = tek["targetId"].as_str().map(str::to_string);
-            }
         }
-        let hedef = match hedef {
-            Some(h) => h,
-            None => cdp
-                .cagir("Target.createTarget", json!({ "url": "about:blank" }), None)
-                .await?["targetId"]
-                .as_str()
-                .ok_or(TarayiciHata::Js)?
-                .to_string(),
-        };
+        let hedef = cdp
+            .cagir("Target.createTarget", json!({ "url": "about:blank" }), None)
+            .await?["targetId"]
+            .as_str()
+            .ok_or(TarayiciHata::Js)?
+            .to_string();
+        for eski in acilistaki {
+            let _ = cdp
+                .cagir("Target.closeTarget", json!({ "targetId": eski }), None)
+                .await;
+        }
         let oturum = cdp
             .cagir(
                 "Target.attachToTarget",
@@ -349,6 +351,14 @@ impl Tarayici {
             sid,
         )
         .await?;
+        // Pencere arkadayken de sayfa odakta sayılır: `focus` olayları gelir, `yaz`'ın odaktaki öğeyi yeniden denetlemesi
+        // sayfanın odak işleyicisinden (ör. alanı parolaya çeviren) sonra yapılır (güvenlik denetimi G1-1).
+        cdp.cagir(
+            "Emulation.setFocusEmulationEnabled",
+            json!({ "enabled": true }),
+            sid,
+        )
+        .await?;
         let url = cdp.cagir("Page.getFrameTree", json!({}), sid).await?["frameTree"]["frame"]["url"]
             .as_str()
             .map(str::to_string);
@@ -359,6 +369,12 @@ impl Tarayici {
 
     /// Yalıtılmış dünyada bir ifadeyi çalıştırır ve değerini döner (değer JSON'dur; sayfa nesnesi dönmez).
     pub async fn js(&self, cdp: &Cdp, sekme: &Sekme, ifade: &str) -> Result<Value, TarayiciHata> {
+        let baglam = self.dunya(cdp, sekme).await?;
+        self.degerlendir(cdp, sekme, baglam, ifade, false).await
+    }
+
+    /// Üst çerçevede yeni bir yalıtılmış dünya açar; yürütme bağlamının kimliğini döner (aynı dünyada birden çok ifade için).
+    pub async fn dunya(&self, cdp: &Cdp, sekme: &Sekme) -> Result<i64, TarayiciHata> {
         let sid = Some(sekme.oturum.as_str());
         let agac = cdp.cagir("Page.getFrameTree", json!({}), sid).await?;
         let cerceve = agac["frameTree"]["frame"]["id"]
@@ -372,7 +388,19 @@ impl Tarayici {
                 sid,
             )
             .await?;
-        let baglam = dunya["executionContextId"].as_i64().ok_or(TarayiciHata::Js)?;
+        dunya["executionContextId"].as_i64().ok_or(TarayiciHata::Js)
+    }
+
+    /// Verilen yalıtılmış dünyada bir ifadeyi çalıştırır; `soz` doğruysa dönen sözün çözülmesini bekler.
+    pub async fn degerlendir(
+        &self,
+        cdp: &Cdp,
+        sekme: &Sekme,
+        baglam: i64,
+        ifade: &str,
+        soz: bool,
+    ) -> Result<Value, TarayiciHata> {
+        let sid = Some(sekme.oturum.as_str());
         let r = cdp
             .cagir(
                 "Runtime.evaluate",
@@ -380,7 +408,7 @@ impl Tarayici {
                     "expression": ifade,
                     "contextId": baglam,
                     "returnByValue": true,
-                    "awaitPromise": false,
+                    "awaitPromise": soz,
                     "userGesture": false,
                     "silent": true,
                 }),
@@ -426,6 +454,14 @@ impl Tarayici {
                     .map_err(|_| "zaman_asimi")?;
                 match olay {
                     Ok(o) if o.method == "Page.loadEventFired" && o.oturum.as_deref() == sid => break,
+                    // Yükleme olayı kaçarsa üst çerçevenin yüklemesinin bitişi de yeterlidir.
+                    Ok(o)
+                        if o.method == "Page.frameStoppedLoading"
+                            && o.oturum.as_deref() == sid
+                            && o.params["frameId"] == sekme.hedef.as_str() =>
+                    {
+                        break;
+                    }
                     Ok(o) if o.method == "Mimlet.kapandi" => return Err(TarayiciHata::Kapandi.kod()),
                     Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => return Err(TarayiciHata::Kapandi.kod()),
@@ -481,6 +517,16 @@ impl Tarayici {
     }
 }
 
+/// Tarayıcı düzeyinde ayarlar: hedef olayları (sekmenin kapanışı, açılır pencereler) ve indirme yasağı (ADR 0010 madde 6:
+/// dosya indirmek dış etkili bir adımdır; program hiçbir dosya indirmez, güvenlik denetimi G1-4).
+async fn tarayici_ayarla(cdp: &Cdp) -> Result<(), TarayiciHata> {
+    cdp.cagir("Target.setDiscoverTargets", json!({ "discover": true }), None)
+        .await?;
+    cdp.cagir("Browser.setDownloadBehavior", json!({ "behavior": "deny" }), None)
+        .await?;
+    Ok(())
+}
+
 /// Sekmenin olaylarını izler: belge isteklerini denetler, bağlanılan adresi denetler, kökeni bildirir, sekmenin
 /// kapanışını işaretler.
 async fn sekme_bekcisi(
@@ -500,15 +546,43 @@ async fn sekme_bekcisi(
     loop {
         let olay = match olaylar.recv().await {
             Ok(o) => o,
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // Olay kaçtı: bir belge isteğinin ya da bağlanılan adresin denetimi atlanmış olabilir. Kapalı başarısız: sayfa
+                // kapatılır, köken bilinmez sayılır (güvenlik denetimi G1-6).
+                engelle("sayfa_hatasi");
+                koken.send_replace(None);
+                kayit::olay("sekme", "olay_kacti");
+                let (cdp, sid) = (cdp.clone(), sid.clone());
+                tokio::spawn(async move {
+                    let s = Some(sid.as_str());
+                    let _ = cdp
+                        .cagir("Page.navigate", json!({ "url": "about:blank" }), s)
+                        .await;
+                });
+                continue;
+            }
             Err(broadcast::error::RecvError::Closed) => break,
         };
         match olay.method.as_str() {
             "Mimlet.kapandi" => break,
             "Target.detachedFromTarget" if olay.params["sessionId"] == sid.as_str() => break,
             "Target.targetDestroyed" if olay.params["targetId"] == sekme.hedef.as_str() => break,
+            // Sekmemizin açtığı açılır pencere programın denetiminin dışındadır: hemen kapatılır (güvenlik denetimi G1-7).
+            "Target.targetCreated" if olay.params["targetInfo"]["openerId"] == sekme.hedef.as_str() => {
+                if let Some(yeni) = olay.params["targetInfo"]["targetId"].as_str() {
+                    kayit::olay("acilir_pencere", "kapatildi");
+                    let (cdp, yeni) = (cdp.clone(), yeni.to_string());
+                    tokio::spawn(async move {
+                        let _ = cdp
+                            .cagir("Target.closeTarget", json!({ "targetId": yeni }), None)
+                            .await;
+                    });
+                }
+            }
             "Fetch.requestPaused" if olay.oturum.as_deref() == Some(sid.as_str()) => {
                 let istek = olay.params["requestId"].as_str().unwrap_or_default().to_string();
+                // Yalnız üst çerçevenin engeli `ac`'ın sonucudur; alt çerçevenin engellenen isteği sayfayı kapatmaz (G1-16).
+                let ust_cerceve = olay.params["frameId"] == sekme.hedef.as_str();
                 let url = olay.params["request"]["url"]
                     .as_str()
                     .unwrap_or_default()
@@ -526,7 +600,7 @@ async fn sekme_bekcisi(
                                 .await;
                         }
                         Err(kod) => {
-                            if let Ok(mut e) = engel.lock() {
+                            if ust_cerceve && let Ok(mut e) = engel.lock() {
                                 *e = Some(kod);
                             }
                             kayit::olay("belge_istegi_engellendi", kod);

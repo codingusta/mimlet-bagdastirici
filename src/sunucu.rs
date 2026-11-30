@@ -253,6 +253,12 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
     let mut suren: Option<Suren> = None;
     loop {
         tokio::select! {
+            biased;
+            Some(no) = bitti_rx.recv() => {
+                if suren.as_ref().is_some_and(|s| s.no == no) {
+                    suren = None;
+                }
+            }
             ileti = okuyucu.next() => {
                 let metin = match ileti {
                     Some(Ok(Message::Text(m))) => m,
@@ -293,14 +299,10 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
                             Giden::hata(k.no, kod)
                         }
                     };
-                    let _ = tx.send(g);
+                    // Önce "bitti": istemci sonucu alıp yeni komut gönderdiğinde yuva boşalmış olsun (`mesgul` yarışı yok).
                     let _ = bitti.send(k.no);
+                    let _ = tx.send(g);
                 });
-            }
-            Some(no) = bitti_rx.recv() => {
-                if suren.as_ref().is_some_and(|s| s.no == no) {
-                    suren = None;
-                }
             }
             Ok(()) = koken_rx.changed() => {
                 let koken = koken_rx.borrow_and_update().clone();
@@ -312,6 +314,8 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
         let _ = s.iptal.send(true);
     }
     drop(giden_tx);
-    let _ = yazma.await;
+    // Süren komutun görevi `giden_tx`'in bir kopyasını tutar; onu beklemeden yazma görevi kapatılır ve yuva hemen boşalır
+    // (güvenlik denetimi G1-16).
+    yazma.abort();
     kayit::durum("Mimlet bağlantısı kapandı.", "Mimlet disconnected.");
 }

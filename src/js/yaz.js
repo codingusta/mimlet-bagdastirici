@@ -2,8 +2,10 @@
 // `yaz {hedef, metin}`: hedef alanı bulur; alan parola, tek kullanımlık kod, güvenlik kodu, kart ya da kimlik numarası
 // alanıysa HİÇBİR karakter yazmaz (`parola_alani`, ADR 0010 T-7). Yazmadan hemen önce odaktaki öğe yeniden denetlenir;
 // denetim ve yazma aynı eşzamanlı çalışmadadır (arada sayfanın kodu çalışamaz). Alanın içeriği metinle değiştirilir.
-(function (M, hedef, metin, sozcukler, obekler) {
+(function (M, hedef, metin, sozcukler, obekler, koken) {
   'use strict';
+  // İzin verilen köken verildiyse sayfa hâlâ o kökende olmalı (aynı eşzamanlı çalışmada, yazmadan önce).
+  if (koken !== null && location.origin !== koken) return { kod: 'koken_degisti' };
   const SOZ = new Set(sozcukler);
   const HASSAS_AUTOCOMPLETE = new Set([
     'current-password',
@@ -23,6 +25,8 @@
   };
   const hassasAlan = (el) => {
     if (el instanceof HTMLInputElement && el.type === 'password') return true;
+    // Görünüşte parola alanı (`-webkit-text-security`; güvenlik denetimi G1-14).
+    if ((getComputedStyle(el).webkitTextSecurity ?? 'none') !== 'none') return true;
     const ac = (el.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/);
     if (ac.some((a) => HASSAS_AUTOCOMPLETE.has(a))) return true;
     return [...M.tanimlar(el), el.getAttribute('type') ?? ''].some(hassasTanim);

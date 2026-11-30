@@ -87,13 +87,23 @@ Mimlet'in `tarayici_*` araç şemalarıyla aynıdır; uzunluklar JavaScript dizg
 |---|---|---|
 | `ac` | `adres`: 1–2048 karakter | `{adres, koken, baslik}` |
 | `oku` | `{}` | `{adres, koken, baslik, metin, kesildi}`; `metin` görünen metin, en çok 50 000 karakter; `baslik` en çok 500 |
-| `yaz` | `hedef`: 1–500, `metin`: en çok 2000 | `{}`; alanın içeriği metinle değiştirilir |
-| `tikla` | `hedef`: 1–500 | `{}` |
+| `yaz` | `hedef`: 1–500, `metin`: en çok 2000, isteğe bağlı `koken` | `{}`; alanın içeriği metinle değiştirilir |
+| `tikla` | `hedef`: 1–500, isteğe bağlı `koken` | `{}` |
 | `kaydir` | `yon`: `asagi` ya da `yukari`; `miktar`: 1–10 (varsayılan 1) | `{y}` |
 | `durdur` | `{}` | `{durdurulan}`: süren bir komut kesildi mi |
 
 `hedef` alanın ya da öğenin görünen yazısı, etiketi, `placeholder`'ı, `aria-label`'ı, adı ya da kimliğidir; önce birebir,
 sonra içeren eşleşmeye, en son CSS seçiciye bakılır. Birden çok öğe eşleşirse `hedef_belirsiz`.
+
+`koken` (isteğe bağlı, `https://site.com` biçiminde): adımın izin verildiği köken. Verilirse program sayfanın o anki kökenini
+eylemle aynı eşzamanlı betikte denetler; tutmazsa hiçbir şey yapmaz ve `koken_degisti` döner (izin verilen sitede başlayan bir
+geçişten sonra eylem başka bir siteye düşmez). Mimlet dış etkili adımda iznin kökenini verir (W-072).
+
+`tikla` hedefi bulur, örtülü değilse merkezine gerçek fare olaylarıyla tıklar. Tıklama bitene dek (en çok 3 sn) hedefin dışına
+düşen fare olayları durdurulur: sayfa denetimden sonra hedefin üstüne başka bir öğe çıkarırsa tıklama ona gitmez ve
+`hedef_ortulu` döner; tıklama hiç gerçekleşmezse `tiklanmadi`.
+
+Denetlenen sekmeden açılan açılır pencereler hemen kapatılır; program hiçbir dosya indirmez (indirme Chrome'da kapalıdır).
 
 ### `ac` adres kuralı
 
@@ -118,8 +128,8 @@ kart numarası ya da TC kimlik numarası varsa `hassas_veri`. CAPTCHA'ya yazılm
 ### Hata kodları
 
 `arguman`, `komut_yok`, `mesgul`, `durduruldu`, `adres_gecersiz`, `ozel_adres`, `ad_cozulemedi`, `acilamadi`,
-`zaman_asimi`, `parola_alani`, `hassas_veri`, `captcha`, `hedef_yok`, `hedef_belirsiz`, `hedef_ortulu`, `odak_yok`,
-`chrome_yok`, `chrome_acilamadi`, `chrome_kapandi`, `sayfa_hatasi`.
+`zaman_asimi`, `parola_alani`, `hassas_veri`, `captcha`, `hedef_yok`, `hedef_belirsiz`, `hedef_ortulu`, `tiklanmadi`,
+`odak_yok`, `koken_degisti`, `chrome_yok`, `chrome_acilamadi`, `chrome_kapandi`, `sayfa_hatasi`.
 
 ## 4. Olaylar
 

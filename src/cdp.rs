@@ -66,7 +66,7 @@ impl Cdp {
         let (mut yazici, mut okuyucu) = ws.split();
         let (gonderici, mut alici) = mpsc::unbounded_channel::<String>();
         let bekleyen: Bekleyenler = Arc::new(Mutex::new(HashMap::new()));
-        let (olaylar, _) = broadcast::channel(1_024);
+        let (olaylar, _) = broadcast::channel(8_192);
         let kapali = Arc::new(AtomicBool::new(false));
 
         let k = kapali.clone();

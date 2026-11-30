@@ -54,6 +54,9 @@ pub struct BosArg {}
 pub struct YazArg {
     pub hedef: String,
     pub metin: String,
+    /// İsteğe bağlı: adımın izin verildiği köken; sayfanın o anki kökeni bu değilse hiçbir şey yazılmaz (`koken_degisti`).
+    #[serde(default)]
+    pub koken: Option<String>,
 }
 
 /// `tikla` argümanları.
@@ -61,6 +64,9 @@ pub struct YazArg {
 #[serde(deny_unknown_fields)]
 pub struct TiklaArg {
     pub hedef: String,
+    /// İsteğe bağlı: adımın izin verildiği köken (`yaz` ile aynı kural).
+    #[serde(default)]
+    pub koken: Option<String>,
 }
 
 /// `kaydir` argümanları.

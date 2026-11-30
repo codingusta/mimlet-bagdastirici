@@ -232,6 +232,19 @@ Object.defineProperty(HTMLElement.prototype, 'innerText', { get() { return 'SAHT
 Array.from = () => ['S', 'A', 'H', 'T', 'E'];
 </script></body></html>"#;
 
+/// Tıklama tuzağı: imleç "Zararsiz"ın üstüne gelince gizli "B" düğmesi tam üstüne çıkar (güvenlik denetimi G1-2).
+const TUZAK_SAYFASI: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Tuzak</title></head><body>
+<button id="a" type="button" style="position:absolute;left:100px;top:100px;width:200px;height:60px">Zararsiz</button>
+<button id="b" type="button" style="display:none;position:absolute;left:90px;top:90px;width:220px;height:80px;z-index:9">Gizli</button>
+<p id="sonuc">sonuc: yok</p>
+<script>
+const b = document.getElementById('b');
+for (const o of ['pointerover', 'pointermove', 'mouseover', 'mousemove', 'pointerdown', 'mousedown'])
+  document.getElementById('a').addEventListener(o, () => { b.style.display = 'block'; });
+document.getElementById('a').addEventListener('click', () => { document.getElementById('sonuc').textContent = 'sonuc: A'; });
+b.addEventListener('click', () => { document.getElementById('sonuc').textContent = 'sonuc: B'; });
+</script></body></html>"#;
+
 const FORM_SAYFASI: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Form</title></head><body>
 <label for="ad">Ad</label><input id="ad" name="ad" type="text">
 <label for="parola">Parola</label><input id="parola" name="parola" type="password">
@@ -287,6 +300,7 @@ async fn sayfa_sunucusu() -> u16 {
                     "/" => ("200 OK", String::new(), ANA_SAYFA.to_string()),
                     "/kotu" => ("200 OK", String::new(), KOTU_SAYFA.to_string()),
                     "/form" => ("200 OK", String::new(), FORM_SAYFASI.to_string()),
+                    "/tuzak" => ("200 OK", String::new(), TUZAK_SAYFASI.to_string()),
                     "/yonlendir" => (
                         "302 Found",
                         String::from("Location: http://192.168.0.1/\r\n"),
@@ -550,6 +564,61 @@ async fn t7_parola_alanina_yazilmaz() {
     assert_eq!(r["kod"], "arguman");
     let r = komut(&mut ws, 15, "yok", json!({})).await;
     assert_eq!(r["kod"], "komut_yok");
+    p.kapat().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tiklama_tuzagi_ve_koken_bagi() {
+    let Some(p) = program_ac(true).await else { return };
+    let sayfa = sayfa_sunucusu().await;
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    el_sik(&mut ws).await;
+    let koken = format!("http://127.0.0.1:{sayfa}");
+    let r = komut(&mut ws, 1, "ac", json!({"adres": format!("{koken}/tuzak")})).await;
+    assert_eq!(r["tamam"], true, "{r}");
+    // Denetimden sonra hedefin üstüne çıkan öğeye tıklanmaz.
+    let r = komut(&mut ws, 2, "tikla", json!({"hedef": "Zararsiz"})).await;
+    assert_eq!(r["kod"], "hedef_ortulu", "{r}");
+    let r = komut(&mut ws, 3, "oku", json!({})).await;
+    let metin = r["veri"]["metin"].as_str().unwrap();
+    assert!(!metin.contains("sonuc: B"), "{metin}");
+    // İzin verilen köken sayfanın kökeni değilse hiçbir şey yapılmaz; biçimsiz köken argüman hatasıdır.
+    let r = komut(&mut ws, 4, "ac", json!({"adres": format!("{koken}/form")})).await;
+    assert_eq!(r["tamam"], true, "{r}");
+    let r = komut(
+        &mut ws,
+        5,
+        "yaz",
+        json!({"hedef": "Ad", "metin": "Moss", "koken": "https://baska.example"}),
+    )
+    .await;
+    assert_eq!(r["kod"], "koken_degisti", "{r}");
+    let r = komut(
+        &mut ws,
+        6,
+        "tikla",
+        json!({"hedef": "Gönder", "koken": "https://baska.example"}),
+    )
+    .await;
+    assert_eq!(r["kod"], "koken_degisti", "{r}");
+    let r = komut(
+        &mut ws,
+        7,
+        "yaz",
+        json!({"hedef": "Ad", "metin": "Moss", "koken": "x"}),
+    )
+    .await;
+    assert_eq!(r["kod"], "arguman", "{r}");
+    let r = komut(
+        &mut ws,
+        8,
+        "yaz",
+        json!({"hedef": "Ad", "metin": "Moss", "koken": koken}),
+    )
+    .await;
+    assert_eq!(r["tamam"], true, "{r}");
+    let r = komut(&mut ws, 9, "oku", json!({})).await;
+    assert!(r["veri"]["metin"].as_str().unwrap().contains("ad=Moss"), "{r}");
     p.kapat().await;
 }
 

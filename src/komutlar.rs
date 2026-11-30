@@ -73,6 +73,8 @@ fn betik_kodu(v: &Value) -> Result<(), Kod> {
             "hedef_belirsiz" => "hedef_belirsiz",
             "hedef_ortulu" => "hedef_ortulu",
             "odak_yok" => "odak_yok",
+            "koken_degisti" => "koken_degisti",
+            "tiklanmadi" => "tiklanmadi",
             _ => "sayfa_hatasi",
         }),
         _ => Err("sayfa_hatasi"),
@@ -95,17 +97,20 @@ pub async fn yurut(t: &Tarayici, komut: &str, argumanlar: Value, iptal: &mut Ipt
         }
         "yaz" => {
             let a: YazArg = arguman(argumanlar)?;
-            if !kisa(&a.hedef, HEDEF_EN_COK) || js_uzunlugu(&a.metin) > YAZI_EN_COK {
+            if !kisa(&a.hedef, HEDEF_EN_COK)
+                || js_uzunlugu(&a.metin) > YAZI_EN_COK
+                || !koken_gecerli(&a.koken)
+            {
                 return Err("arguman");
             }
-            kesilebilir(yaz(t, &a.hedef, &a.metin), iptal).await
+            kesilebilir(yaz(t, &a.hedef, &a.metin, a.koken.as_deref()), iptal).await
         }
         "tikla" => {
             let a: TiklaArg = arguman(argumanlar)?;
-            if !kisa(&a.hedef, HEDEF_EN_COK) {
+            if !kisa(&a.hedef, HEDEF_EN_COK) || !koken_gecerli(&a.koken) {
                 return Err("arguman");
             }
-            kesilebilir(tikla(t, &a.hedef), iptal).await
+            kesilebilir(tikla(t, &a.hedef, a.koken.as_deref()), iptal).await
         }
         "kaydir" => {
             let a: KaydirArg = arguman(argumanlar)?;
@@ -127,6 +132,12 @@ where
         r = is => r,
         _ = iptal.bekle() => Err("durduruldu"),
     }
+}
+
+/// İsteğe bağlı `koken` argümanı verilmişse bir kökenin biçiminde olmalıdır (`https://site.com`).
+fn koken_gecerli(k: &Option<String>) -> bool {
+    k.as_deref()
+        .is_none_or(|k| k.len() <= 2_100 && adres::koken(k).as_deref() == Some(k))
 }
 
 fn hata(h: TarayiciHata) -> Kod {
@@ -195,7 +206,7 @@ async fn oku(t: &Tarayici) -> Result<Value, Kod> {
     Ok(json!({ "adres": adres, "koken": koken, "baslik": baslik, "metin": metin, "kesildi": kesildi }))
 }
 
-async fn yaz(t: &Tarayici, hedef: &str, metin: &str) -> Result<Value, Kod> {
+async fn yaz(t: &Tarayici, hedef: &str, metin: &str, koken: Option<&str>) -> Result<Value, Kod> {
     // Kart numarası, TC kimlik numarası ve hassas alan tanımı Chrome'a hiç gitmeden reddedilir.
     if hassas::hassas_alan(hedef) {
         return Err("parola_alani");
@@ -215,6 +226,7 @@ async fn yaz(t: &Tarayici, hedef: &str, metin: &str) -> Result<Value, Kod> {
                     json!(metin),
                     json!(hassas::HASSAS_SOZCUK),
                     json!(hassas::HASSAS_OBEK),
+                    json!(koken),
                 ],
             ),
         )
@@ -224,10 +236,21 @@ async fn yaz(t: &Tarayici, hedef: &str, metin: &str) -> Result<Value, Kod> {
     Ok(json!({}))
 }
 
-async fn tikla(t: &Tarayici, hedef: &str) -> Result<Value, Kod> {
+/// Tıklama: hedef bulunur, denetlenir ve aynı yalıtılmış dünyada bir bekçi kurulur; bekçi (pencerenin yakalama aşamasında)
+/// hedefin kendisine ya da içine düşmeyen gerçek fare olaylarını durdurur ve sonucu bir sözle bildirir. Fare olayları CDP ile
+/// gönderilir (ayrı `mouseMoved` yok); sonuç bekçiden gelir (güvenlik denetimi G1-2: denetim ile tıklama arasında sayfanın
+/// hedefi değiştirmesi tıklamayı başka öğeye düşüremez).
+async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>) -> Result<Value, Kod> {
     let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
+    let baglam = t.dunya(&cdp, &sekme).await.map_err(hata)?;
     let v = t
-        .js(&cdp, &sekme, &ifade(TIKLA_JS, &[json!(hedef)]))
+        .degerlendir(
+            &cdp,
+            &sekme,
+            baglam,
+            &ifade(TIKLA_JS, &[json!(hedef), json!(koken)]),
+            false,
+        )
         .await
         .map_err(hata)?;
     betik_kodu(&v)?;
@@ -235,15 +258,22 @@ async fn tikla(t: &Tarayici, hedef: &str) -> Result<Value, Kod> {
         return Err("sayfa_hatasi");
     };
     let sid = Some(sekme.oturum.as_str());
-    for (tur, sayi) in [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 1)] {
-        cdp.cagir(
-            "Input.dispatchMouseEvent",
-            json!({ "type": tur, "x": x, "y": y, "button": if sayi == 0 { "none" } else { "left" }, "clickCount": sayi }),
-            sid,
-        )
-        .await
-        .map_err(|h| hata(h.into()))?;
-    }
+    let bekci = t.degerlendir(&cdp, &sekme, baglam, "globalThis.__mimletTikla", true);
+    let fare = async {
+        for tur in ["mousePressed", "mouseReleased"] {
+            cdp.cagir(
+                "Input.dispatchMouseEvent",
+                json!({ "type": tur, "x": x, "y": y, "button": "left", "clickCount": 1 }),
+                sid,
+            )
+            .await
+            .map_err(|h| hata(h.into()))?;
+        }
+        Ok::<(), Kod>(())
+    };
+    let (sonuc, gonderim) = tokio::join!(bekci, fare);
+    gonderim?;
+    betik_kodu(&sonuc.map_err(hata)?)?;
     Ok(json!({}))
 }
 

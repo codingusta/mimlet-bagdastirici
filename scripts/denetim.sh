@@ -74,12 +74,22 @@ done)
 if [ -n "$spdx_eksik" ]; then printf '%s\n' "$spdx_eksik"; kaldi "SPDX satırı eksik"; else echo "tamam"; fi
 
 adim "sır ve kişisel bilgi taraması"
-desen='-----BEGIN [A-Z ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|xox[abprs]-[A-Za-z0-9-]{10,}|BAGDASTIRICI_IMZA_ANAHTARI=[^[:space:]]+|[A-Za-z]:[\\/]+Users[\\/]|/home/[a-z]+/|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(com|net|org|tr|io)'
-bulunan=$(git ls-files -co --exclude-standard | grep -vE '^(Cargo.lock|scripts/denetim.sh)$' | while read -r f; do
-  grep -nIE -e "$desen" "$f" 2>/dev/null | grep -vE 'users\.noreply\.github\.com|@example\.(com|test)' | sed "s|^|$f:|"
-done)
+desen='-----BEGIN [A-Z ]*PRIVATE KEY-----|MC4CAQAwBQYDK2VwBCIE[A-Za-z0-9+/]{20,}|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|xox[abprs]-[A-Za-z0-9-]{10,}|BAGDASTIRICI_IMZA_ANAHTARI=[^[:space:]]+|[A-Za-z]:[\\/]+Users[\\/]|/home/[a-z]+/|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+izinli='users\.noreply\.github\.com|@example\.(com|test)|@ornek\.example'
+bulunan=""
+tarama_hatasi=0
+while read -r f; do
+  cikti=$(grep -nIE -e "$desen" "$f")
+  durum=$?
+  # grep: 0 eşleşme var, 1 yok, 2 hata (okunamayan dosya ya da bozuk desen): hata taramayı geçersiz kılar.
+  if [ "$durum" -gt 1 ]; then tarama_hatasi=1; continue; fi
+  satirlar=$(printf '%s\n' "$cikti" | grep -vE "$izinli" | grep -v '^$' | sed "s|^|$f:|")
+  if [ -n "$satirlar" ]; then bulunan="$bulunan
+$satirlar"; fi
+done < <(git ls-files -co --exclude-standard | grep -vE '^(Cargo.lock|scripts/denetim.sh)$')
 if git ls-files -co --exclude-standard | grep -qE '(^|/)\.env(\.|$)'; then bulunan="$bulunan
 .env dosyası depoda"; fi
+if [ "$tarama_hatasi" -ne 0 ]; then kaldi "tarama hatası (grep)"; fi
 if [ -n "$(printf '%s' "$bulunan" | tr -d '[:space:]')" ]; then printf '%s\n' "$bulunan"; kaldi "sır ya da kişisel bilgi"; else echo "tamam"; fi
 
 printf '\n'

@@ -19,7 +19,9 @@ const M = (() => {
       .trim();
   /** Hassas sözcük denetiminin biçimi (`hassas.rs` `sozcuklere` ile aynı). */
   const sozcuklere = (s) => {
-    const t = String(s ?? '').replace(BICIM, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
+    const t = String(s ?? '')
+      .normalize('NFKC')
+      .replace(BICIM, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
     let out = '';
     for (const c of t) {
       const k = TR[c] ?? c.toLowerCase();
