@@ -15,14 +15,20 @@
 // - Ad yalnız `textContent` ile yazılır; yazılan metin hiçbir zaman gösterilmez (yazarken yalnız noktalar).
 (function (BAGLAMA) {
   'use strict';
-  if (window !== window.top || globalThis.__mimletKatman !== undefined) return;
-  const bildirim = globalThis[BAGLAMA];
+  // Bağlama her çerçevede önce yakalanıp küresel addan silinir (alt çerçevede de kalmaz; güvenlik denetimi G3-6).
+  const ilkBildirim = globalThis[BAGLAMA];
   try {
     delete globalThis[BAGLAMA];
   } catch {
     // silinemezse de yalnız bu yalıtılmış dünyada görünür
   }
-  if (typeof bildirim !== 'function') return;
+  if (window !== window.top || typeof ilkBildirim !== 'function') return;
+  // Katman bu belgede zaten kurulu: programın katman bağlantısı yeniden kuruldu, yeni bağlama eski katmana verilir (G3-2).
+  if (globalThis.__mimletKatman !== undefined) {
+    globalThis.__mimletKatman.baglama(ilkBildirim);
+    return;
+  }
+  let bildirim = ilkBildirim;
   const bildir = (s) => {
     try {
       bildirim(s);
@@ -43,6 +49,7 @@
       baslatEtiket: 'Başlat: durdurulan görevi kaldığı yerden sürdür',
       lider: 'lider',
       yaziyor: 'yazıyor',
+      sorun: "Durdur'u Mimlet'te kullan",
     },
     en: {
       kapsul: 'Mimlet characters',
@@ -55,6 +62,7 @@
       baslatEtiket: 'Start: resume the stopped task from where it left off',
       lider: 'leader',
       yaziyor: 'typing',
+      sorun: 'Use Stop in Mimlet',
     },
   };
   /** Süzülme süresi, tarama süresi, boşta kalma süresi (ms) ve çakışan haplar arasındaki kayma (px). */
@@ -99,6 +107,8 @@
 .nokta { width: 8px; height: 8px; border-radius: 50%; background: #8e8e93; }
 .kapsul[data-hal="calisiyor"] .nokta { background: #30d158; box-shadow: 0 0 0 3px rgba(48,209,88,.22); }
 .kapsul[data-hal="durduruldu"] .nokta { background: #ffb340; box-shadow: 0 0 0 3px rgba(255,179,64,.22); }
+.kapsul[data-sorun="1"] .nokta { background: #ff6961; box-shadow: 0 0 0 3px rgba(255,105,97,.25); }
+.kapsul[data-sorun="1"] .durum { color: #ffd9d6; }
 .ayrac { width: 1px; height: 22px; background: rgba(255,255,255,.14); margin: 0 2px; }
 .dugmeler { display: flex; gap: 6px; }
 button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
@@ -152,7 +162,30 @@ button svg { width: 12px; height: 12px; flex: none; }
     const ad = d.getAttribute('data-dugme');
     if (ad === 'durdur' || ad === 'baslat') bildir(ad);
   };
-  for (const o of KORUNAN) window.addEventListener(o, bekci, true);
+  // `document.open` penceredeki ve belgedeki bütün dinleyicileri siler (güvenlik denetimi G3-1): her denetimde nöbetçi bir olayla
+  // anlaşılır; dinleyiciler yeniden kurulur ama artık sayfanınkilerden sonradır, kapsül bu belge boyunca kullanılamaz sayılır.
+  const NOBET = `mimlet-nobet-${crypto.randomUUID()}`;
+  let nobetGeldi = false;
+  let belgeBozuk = false;
+  const dinleyicileriKur = () => {
+    for (const o of KORUNAN) window.addEventListener(o, bekci, true);
+    window.addEventListener(NOBET, () => {
+      nobetGeldi = true;
+    });
+    window.addEventListener('resize', boyutDegisti);
+    document.addEventListener('toggle', ustAcildi, true);
+    // `documentElement` henüz yoksa (belgenin en başı) gelince yerleştirilir.
+    document.addEventListener('readystatechange', () => yerlestir(), true);
+  };
+  dinleyicileriKur();
+  const nobetDenetle = () => {
+    nobetGeldi = false;
+    window.dispatchEvent(new Event(NOBET));
+    if (!nobetGeldi) {
+      belgeBozuk = true;
+      dinleyicileriKur();
+    }
+  };
 
   // --- Yapı ------------------------------------------------------------------------------------------------------------
   const yeni = (ad, sinif) => {
@@ -206,6 +239,10 @@ button svg { width: 12px; height: 12px; flex: none; }
   let dugmeBaslat = null;
   let durumMetni = null;
   let beklenenStil = '';
+  /** Sayfanın kökündeki `zoom`'un tersi (kapsül ve imleçler her zaman gerçek boyutunda; G3-1). */
+  let zoom = 1;
+  /** Kapsül kullanılamıyorsa nedeni (kapalı kod), değilse `null`. */
+  let sorun = null;
   const HOST_STILI =
     'all: initial !important; display: block !important; position: fixed !important; inset: 0 !important; ' +
     'width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; ' +
@@ -246,14 +283,22 @@ button svg { width: 12px; height: 12px; flex: none; }
     kapsul.append(marka, durum, ayrac, dugmeler);
     kok.append(imlecKatmani, kapsul);
     host.setAttribute('popover', 'manual');
-    host.style.cssText = HOST_STILI;
-    beklenenStil = host.style.cssText;
+    stilUygula();
     yerlestir();
     gozcu.observe(document, { childList: true });
     if (document.documentElement) gozcu.observe(document.documentElement, { childList: true });
     gozcu.observe(host, { attributes: true });
     ustGozcu.observe(document, { subtree: true, attributes: true, attributeFilter: ['open'] });
-    bosSayaci = setInterval(bosDenetle, 1000);
+    bosSayaci = setInterval(() => {
+      bosDenetle();
+      saglikDenetle();
+    }, 1000);
+  };
+
+  const stilUygula = () => {
+    host.style.cssText = `${HOST_STILI} zoom: ${zoom} !important;`;
+    beklenenStil = host.style.cssText;
+    gozcu.takeRecords();
   };
 
   /** Ana öğe belgede değilse geri koyar ve üst katmana alır. */
@@ -279,13 +324,15 @@ button svg { width: 12px; height: 12px; flex: none; }
       onarim = 0;
     }
     onarim += 1;
+    if (onarim > 60) onarimTasti = t;
     return onarim <= 60;
   };
+  let onarimTasti = -Infinity;
   const onar = () => {
     if (host === null || !onarabilir()) return;
     for (const a of [...host.attributes]) if (a.name !== 'popover' && a.name !== 'style') host.removeAttribute(a.name);
     if (host.getAttribute('popover') !== 'manual') host.setAttribute('popover', 'manual');
-    if (host.style.cssText !== beklenenStil) host.style.cssText = HOST_STILI;
+    if (host.style.cssText !== beklenenStil) stilUygula();
     yerlestir();
     gozcu.takeRecords();
   };
@@ -323,15 +370,55 @@ button svg { width: 12px; height: 12px; flex: none; }
     if (kayitlar.some((k) => k.target !== host && k.target instanceof Element && k.target.hasAttribute('open')))
       queueMicrotask(ustAl);
   });
-  document.addEventListener(
-    'toggle',
-    (e) => {
-      if (host !== null && e.target !== host && e.newState === 'open') queueMicrotask(ustAl);
-    },
-    true,
-  );
-  // `documentElement` henüz yoksa (belgenin en başı) gelince yerleştirilir.
-  document.addEventListener('readystatechange', yerlestir, true);
+  function ustAcildi(e) {
+    if (host !== null && e.target !== host && e.newState === 'open') queueMicrotask(ustAl);
+  }
+
+  // --- Kendini denetleme (G3-1) ----------------------------------------------------------------------------------------
+  // Sayfa kapsülü etkisiz kılabilir (kökte `inert`, modal iletişim kutusu, tam ekran, `document.open`, düğmeleri örtme ya da
+  // küçültme, onarım kavgası). Kapsül her saniye ve her durumda kendini sınar; kullanılamıyorsa düğmeler devre dışı kalır,
+  // kapsülde "Durdur'u Mimlet'te kullan" yazar ve programa bildirilir (kayıt). Kökteki `zoom` tersiyle dengelenir; tam ekran
+  // kapatılır.
+  const zoomDuzelt = () => {
+    if (host === null || document.documentElement === null) return;
+    const z = Number.parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+    const hedef = sinirla(1 / z, 0.02, 50);
+    if (Math.abs(hedef - zoom) < 1e-6) return;
+    zoom = hedef;
+    stilUygula();
+  };
+  const sorunBul = () => {
+    if (host === null || !host.isConnected) return 'yerinde_degil';
+    if (belgeBozuk) return 'belge';
+    if (document.documentElement?.inert === true) return 'etkisiz';
+    if (document.fullscreenElement !== null) {
+      document.exitFullscreen().catch(() => undefined);
+      return 'tam_ekran';
+    }
+    if (document.querySelector(':modal') !== null) return 'modal';
+    if (performance.now() - onarimTasti < 2000) return 'onarim';
+    for (const d of [dugmeDurdur, dugmeBaslat]) {
+      const r = d.getBoundingClientRect();
+      if (r.width < 24 || r.height < 24) return 'kucuk';
+      const e = kok.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!(e instanceof Element) || !d.contains(e)) return 'ortulu';
+    }
+    return null;
+  };
+  const saglikDenetle = () => {
+    if (host === null) return;
+    nobetDenetle();
+    zoomDuzelt();
+    let s = sorunBul();
+    if (s === 'ortulu') {
+      ustAl();
+      s = sorunBul();
+    }
+    if (s === sorun) return;
+    sorun = s;
+    bildir(s === null ? 'saglam' : 'sorun');
+    if (son !== null) kapsuluCiz(son);
+  };
 
   // --- İmleçler --------------------------------------------------------------------------------------------------------
   /** id → {kap, hap, ad, tac, x, y, fx, fy, son, zaman} */
@@ -435,9 +522,9 @@ button svg { width: 12px; height: 12px; flex: none; }
     cakisma();
   };
 
-  addEventListener('resize', () => {
+  function boyutDegisti() {
     for (const i of imlecler.values()) if (i.fx !== null) tasi(i, i.fx * innerWidth, i.fy * innerHeight, 0);
-  });
+  }
 
   // --- Durum -----------------------------------------------------------------------------------------------------------
   let surum = -1;
@@ -454,6 +541,7 @@ button svg { width: 12px; height: 12px; flex: none; }
     }
     imlecler.clear();
     sira = [];
+    sorun = null;
     const h = host;
     host = null;
     kok = null;
@@ -476,18 +564,24 @@ button svg { width: 12px; height: 12px; flex: none; }
       return;
     }
     kur();
+    kapsuluCiz(s);
+    imlecleriGuncelle(Array.isArray(s.karakterler) ? s.karakterler : [], s.konumlar, METIN[s.dil] ?? METIN.tr);
+    saglikDenetle();
+  };
+
+  const kapsuluCiz = (s) => {
     const m = METIN[s.dil] ?? METIN.tr;
     const hal = s.hal === 'calisiyor' || s.hal === 'durduruldu' ? s.hal : 'hazir';
     kapsul.setAttribute('aria-label', m.kapsul);
     kapsul.setAttribute('data-hal', hal);
-    durumMetni.textContent = m[hal];
+    kapsul.setAttribute('data-sorun', sorun === null ? '0' : '1');
+    durumMetni.textContent = sorun === null ? m[hal] : m.sorun;
     dugmeDurdur.lastChild.textContent = m.durdur;
     dugmeDurdur.setAttribute('aria-label', m.durdurEtiket);
-    dugmeDurdur.disabled = s.durdur_acik !== true;
+    dugmeDurdur.disabled = sorun !== null || s.durdur_acik !== true;
     dugmeBaslat.lastChild.textContent = m.baslat;
     dugmeBaslat.setAttribute('aria-label', m.baslatEtiket);
-    dugmeBaslat.disabled = s.baslat_acik !== true;
-    imlecleriGuncelle(Array.isArray(s.karakterler) ? s.karakterler : [], s.konumlar, m);
+    dugmeBaslat.disabled = sorun !== null || s.baslat_acik !== true;
   };
 
   /** Eylemden önce imleci hedefe süzer; `{sure, fx, fy}` döner (program `sure` kadar bekler). */
@@ -552,6 +646,7 @@ button svg { width: 12px; height: 12px; flex: none; }
       bagli: host !== null && host.isConnected,
       gorunur: host !== null && getComputedStyle(host).display !== 'none' && getComputedStyle(host).visibility !== 'hidden',
       ustKatman: host !== null && host.matches(':popover-open'),
+      sorun,
       metin: kok?.textContent ?? '',
       hal: kapsul?.getAttribute('data-hal') ?? null,
       durumMetni: durumMetni?.textContent ?? null,
@@ -579,7 +674,20 @@ button svg { width: 12px; height: 12px; flex: none; }
   };
 
   Object.defineProperty(globalThis, '__mimletKatman', {
-    value: Object.freeze({ durum, git, tara, halka, yaziyor, bilgi }),
+    value: Object.freeze({
+      durum,
+      git,
+      tara,
+      halka,
+      yaziyor,
+      bilgi,
+      // Programın katman bağlantısı yeniden kurulunca yeni bağlama (yalnız bu yalıtılmış dünyadan çağrılabilir).
+      baglama: (fn) => {
+        if (typeof fn !== 'function') return;
+        bildirim = fn;
+        bildir('hazir');
+      },
+    }),
     writable: false,
     configurable: false,
     enumerable: false,

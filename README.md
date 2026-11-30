@@ -25,7 +25,11 @@ mimlet-bagdastirici --genel-anahtar <base64url>
 ```
 
 Program açıkken konsol penceresinde kısa bir durum satırı görünür; kapatmak için pencereyi kapat. Mimlet sayfası
-programa kendisi bağlanır. Ayrıntı: `docs/protokol.md` (ileti sözleşmesi, sürüm 1) ve `docs/gelistirme.md`.
+programa kendisi bağlanır. Programın açtığı Chrome sekmesinde her karakterin kendi renginde, altında adı yazan bir imleci
+görünür; altta ortadaki kapsülün Durdur düğmesi bütün karakterlerin işini durdurur, Başlat durdurulan görevi sürdürür.
+Ayrıntı: `docs/protokol.md` (ileti sözleşmesi, sürüm 2) ve `docs/gelistirme.md`.
 
 While running, a short status line is shown in the console window; close the window to quit. The Mimlet page connects
-by itself. See `docs/protokol.md` (message contract, version 1) and `docs/gelistirme.md`.
+by itself. In the Chrome tab the program opens, each character has a cursor in its own color with its name below; the
+capsule at the bottom has Stop (stops all characters) and Start (resumes the stopped task). See `docs/protokol.md`
+(message contract, version 2) and `docs/gelistirme.md`.

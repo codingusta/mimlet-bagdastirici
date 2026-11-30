@@ -135,13 +135,15 @@ pub fn ad_gecerli(ad: &str) -> bool {
         && !ad.chars().any(|c| c.is_control() || bicim_karakteri(c))
 }
 
-/// Unicode `Cf` (biçim) ve `Zl`/`Zp` karakterleri.
+/// Unicode `Cf` (biçim), `Zl`/`Zp` ve `Default_Ignorable_Code_Point` karakterleri (Hangul dolgu harfleri, varyasyon
+/// seçicileri dahil) ve görünmez Braille boşluğu: ad boş ya da başka bir ad gibi görünmesin (güvenlik denetimi G3-4).
 fn bicim_karakteri(c: char) -> bool {
     matches!(c as u32,
-        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x180E
-        | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB
-        | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001
-        | 0xE0020..=0xE007F)
+        0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2
+        | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x2028..=0x202E
+        | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB
+        | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A
+        | 0xE0000..=0xE0FFF)
 }
 
 /// Renk: `#rrggbb` (küçük harf onaltılık).
@@ -398,6 +400,15 @@ mod sinama {
             "A\u{200b}B",
             "A\u{2028}B",
             "\u{feff}A",
+            "\u{3164}",
+            "A\u{3164}",
+            "\u{115f}\u{1160}",
+            "\u{ffa0}",
+            "\u{2800}",
+            "A\u{34f}",
+            "A\u{fe0f}",
+            "A\u{e0100}",
+            "A\u{180b}",
         ] {
             assert!(
                 liste(vec![oge("a", kotu, "#000000", false)]).is_none(),

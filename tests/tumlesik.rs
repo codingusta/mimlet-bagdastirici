@@ -921,6 +921,23 @@ impl Gozcu {
         }
     }
 
+    /// Kullanıcının gerçek tuş basması (CDP; olay `isTrusted`).
+    async fn tus(&self, key: &str, kod: u32, metin: Option<&str>) {
+        for tur in ["keyDown", "keyUp"] {
+            let mut p = json!({"type": tur, "key": key, "code": key, "windowsVirtualKeyCode": kod});
+            if tur == "keyDown"
+                && let Some(m) = metin
+            {
+                p["text"] = json!(m);
+            }
+            self.cdp
+                .cagir("Input.dispatchKeyEvent", p, Some(self.sid.as_str()))
+                .await
+                .map_err(|_| "tuş")
+                .unwrap();
+        }
+    }
+
     /// Katmanın bilgisi koşulu sağlayana dek bekler.
     async fn bekle(&self, ne: &str, kosul: impl Fn(&Value) -> bool) -> Value {
         let son = std::time::Instant::now() + Duration::from_secs(10);
@@ -1063,12 +1080,20 @@ async fn t2_uc_imlec_tiklama_gecer_fare_kipirdamaz() {
     let hedef = merkez(&g, "hedef", false).await;
     assert!(yakin(brook, hedef), "{brook} {hedef:?}");
     // Brook'un imleci tam hedefin üstündeyken Moss'un tıklaması geçer (imleçler `pointer-events: none`). İşletim sisteminin
-    // fare imleci kıpırdamaz (CDP fare olayları sayfanın içine verilir). Kullanıcı tam o anda fareyi oynatmış olabilir: üç
-    // denemeden biri yeterlidir.
-    let mut fare_sabit = false;
-    for (n, no) in [4u64, 5, 6].into_iter().enumerate() {
+    // fare imleci kıpırdamaz (CDP fare olayları sayfanın içine verilir). Fareyi kullanıcı tutar: tıklamadan önce 300 ms durgun
+    // olan bir denemede imleç tıklama boyunca da yerinde kalmalı. Durgun önce ve sonra ama tıklamada oynama üç kez görülürse
+    // sınama düşer; 10 denemede durgun an yoksa ölçüm yapılamadı diye yazılır (kullanıcı fareyi sürekli oynatıyor).
+    let mut tik = 2;
+    let mut sabit = false;
+    let mut oynadi = 0;
+    for no in 100u64..110 {
         #[cfg(windows)]
-        let once = fare::konum();
+        let durgun = {
+            let a = fare::konum();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let b = fare::konum();
+            (a == b).then_some(b)
+        };
         gonder(
             &mut ws,
             json!({"tur": "komut", "no": no, "komut": "tikla", "argumanlar": {"hedef": "Hedef düğme"}, "karakter": "moss"}),
@@ -1076,24 +1101,38 @@ async fn t2_uc_imlec_tiklama_gecer_fare_kipirdamaz() {
         .await;
         let r = sonuc(&mut ws, no, &mut Vec::new()).await;
         assert_eq!(r["tamam"], true, "{r}");
+        tik += 1;
         #[cfg(windows)]
         {
+            let Some(once) = durgun else { continue };
             let sonra = fare::konum();
-            if once.is_none() || once == sonra {
-                fare_sabit = true;
+            if once == sonra {
+                sabit = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if fare::konum() == sonra {
+                oynadi += 1;
+                if oynadi >= 3 {
+                    break;
+                }
             }
         }
         #[cfg(not(windows))]
         {
-            fare_sabit = true;
-        }
-        if fare_sabit {
-            let tik = g.anada("document.getElementById('sonuc').textContent").await;
-            assert_eq!(tik, format!("sonuc: {}", n + 3), "{tik}");
+            sabit = true;
             break;
         }
     }
-    assert!(fare_sabit, "işletim sisteminin fare imleci hareket etti");
+    assert!(
+        sabit || oynadi < 3,
+        "işletim sisteminin fare imleci tıklama sırasında hareket etti"
+    );
+    if !sabit {
+        eprintln!("UYARI: fare sürekli hareket ettiği için GetCursorPos ölçümü yapılamadı");
+    }
+    let sayac = g.anada("document.getElementById('sonuc').textContent").await;
+    assert_eq!(sayac, format!("sonuc: {tik}"), "{sayac}");
     // İki imleç aynı noktada: hapları çakışmaz (sonraki 18 px kayar).
     let b = g.bilgi().await;
     let (hm, hb) = (&imlec(&b, "moss")["hap"], &imlec(&b, "brook")["hap"]);
@@ -1376,5 +1415,161 @@ async fn katman_gezinmede_kurulur_sayfaya_direnir_kopunca_kalkar() {
         b["imlecler"].as_array().is_some_and(|l| l.len() == 3)
     })
     .await;
+    p.kapat().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kapsul_klavyeyle_kullanilir_sayfa_tusu_gormez() {
+    let Some(p) = program_ac(true).await else { return };
+    let sayfa = sayfa_sunucusu().await;
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    el_sik(&mut ws).await;
+    ws.send(Message::text(KADRO)).await.unwrap();
+    gonder(&mut ws, json!({"tur": "gorev", "hal": "calisiyor"})).await;
+    let r = komut(
+        &mut ws,
+        1,
+        "ac",
+        json!({"adres": format!("http://127.0.0.1:{sayfa}/imlec")}),
+    )
+    .await;
+    assert_eq!(r["tamam"], true, "{r}");
+    let g = Gozcu::ac(&p.profil).await;
+    g.bekle("durdur açık", |b| b["durdur"]["acik"] == true).await;
+    g.anada("window.tuslar = 0; window.addEventListener('keydown', () => window.tuslar++, true); document.activeElement?.blur(); 1").await;
+    // Sekme sırası: sayfanın düğmesi, alanı, sonra kapsülün (açık) Durdur'u; Enter gerçek etkinleştirmedir.
+    for _ in 0..3 {
+        g.tus("Tab", 9, None).await;
+    }
+    let tuslar_once = g.anada("window.tuslar").await.as_i64().unwrap();
+    g.tus("Enter", 13, Some("\r")).await;
+    let v = al_sureli(&mut ws, 5_000).await.expect("dugme");
+    assert_eq!(v, json!({"tur": "dugme", "dugme": "durdur"}));
+    // Kapsüldeki tuş sayfaya ulaşmadı (sekme tuşları sayfanın öğelerindeyken ulaşır).
+    assert_eq!(
+        g.anada("window.tuslar").await.as_i64().unwrap(),
+        tuslar_once,
+        "sayfa kapsülün tuşunu gördü"
+    );
+    p.kapat().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kapsul_kendini_denetler_kullanilamazken_uyarir() {
+    let Some(p) = program_ac(true).await else { return };
+    let sayfa = sayfa_sunucusu().await;
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    el_sik(&mut ws).await;
+    ws.send(Message::text(KADRO)).await.unwrap();
+    gonder(&mut ws, json!({"tur": "gorev", "hal": "calisiyor"})).await;
+    let r = komut(
+        &mut ws,
+        1,
+        "ac",
+        json!({"adres": format!("http://127.0.0.1:{sayfa}/imlec")}),
+    )
+    .await;
+    assert_eq!(r["tamam"], true, "{r}");
+    let g = Gozcu::ac(&p.profil).await;
+    let b = g
+        .bekle("sağlam", |b| b["sorun"].is_null() && b["durdur"]["acik"] == true)
+        .await;
+    let (dx, dy) = (
+        b["durdur"]["x"].as_f64().unwrap(),
+        b["durdur"]["y"].as_f64().unwrap(),
+    );
+    // Kökte `inert`: kapsül kendini kullanılamaz sayar, düğmeler devre dışı, uyarı yazar; tıklama düğme sayılmaz.
+    g.anada("document.documentElement.inert = true").await;
+    let b = g.bekle("etkisiz", |b| b["sorun"] == "etkisiz").await;
+    assert_eq!(b["durumMetni"], "Durdur'u Mimlet'te kullan", "{b}");
+    assert_eq!(b["durdur"]["acik"], false, "{b}");
+    g.tikla(dx, dy).await;
+    assert!(topla(&mut ws, 700).await.iter().all(|v| v["tur"] != "dugme"));
+    g.anada("document.documentElement.inert = false").await;
+    g.bekle("yeniden sağlam", |b| {
+        b["sorun"].is_null() && b["durdur"]["acik"] == true
+    })
+    .await;
+    // Kökte küçültme (`zoom`) tersiyle dengelenir: düğmeler gerçek boyutunda kalır.
+    g.anada("document.documentElement.style.zoom = '0.05'").await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let b = g.bekle("zoom", |b| b["sorun"].is_null()).await;
+    assert!(b["durdur"]["g"].as_f64().unwrap() >= 32.0, "{b}");
+    assert!(b["durdur"]["y2"].as_f64().unwrap() >= 32.0, "{b}");
+    g.anada("document.documentElement.style.zoom = ''").await;
+    // Modal iletişim kutusu: kapsül kullanılamaz (tarayıcı geri kalanı etkisiz kılar), kapanınca düzelir.
+    g.anada("(() => { const d = document.createElement('dialog'); d.id = 'm'; document.body.append(d); d.showModal(); return 1; })()").await;
+    g.bekle("modal", |b| b["sorun"] == "modal").await;
+    g.anada("document.getElementById('m').close()").await;
+    g.bekle("modal kapandı", |b| b["sorun"].is_null()).await;
+    // `document.open` dinleyicileri siler: kapsül bu belge boyunca kullanılamaz sayılır.
+    g.anada("document.open(); document.write('<!doctype html><title>yeni</title><p>yazıldı</p>'); document.close(); 1").await;
+    let b = g.bekle("belge", |b| b["sorun"] == "belge").await;
+    assert_eq!(b["bagli"], true, "{b}");
+    // Yeni gezinmede (yeni belge) kapsül yeniden sağlam.
+    let r = komut(
+        &mut ws,
+        2,
+        "ac",
+        json!({"adres": format!("http://127.0.0.1:{sayfa}/imlec")}),
+    )
+    .await;
+    assert_eq!(r["tamam"], true, "{r}");
+    g.bekle("yeni belgede sağlam", |b| {
+        b["sorun"].is_null() && b["durdur"]["acik"] == true
+    })
+    .await;
+    p.kapat().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_konsol_iletisi_yalniz_katmani_koparir_katman_yeniden_kurulur() {
+    let Some(p) = program_ac(true).await else { return };
+    let sayfa = sayfa_sunucusu().await;
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    el_sik(&mut ws).await;
+    ws.send(Message::text(KADRO)).await.unwrap();
+    gonder(&mut ws, json!({"tur": "gorev", "hal": "calisiyor"})).await;
+    let r = komut(
+        &mut ws,
+        1,
+        "ac",
+        json!({"adres": format!("http://127.0.0.1:{sayfa}/imlec")}),
+    )
+    .await;
+    assert_eq!(r["tamam"], true, "{r}");
+    let g = Gozcu::ac(&p.profil).await;
+    g.bekle("çalışıyor", |b| b["durdur"]["acik"] == true).await;
+    // Programın CDP ileti sınırını (64 MiB) aşan konsol iletisi: yalnız katmanın bağlantısı kopar.
+    g.anada("setTimeout(() => console.log('x'.repeat(70 * 1024 * 1024)), 0); 1")
+        .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    // Denetim bağlantısı sürer: komutlar yürür, Chrome yeniden açılmaz (aynı sekme).
+    let r = komut(&mut ws, 2, "oku", json!({})).await;
+    assert_eq!(r["tamam"], true, "{r}");
+    assert!(
+        r["veri"]["metin"].as_str().unwrap().contains("Hedef düğme"),
+        "{r}"
+    );
+    // Katman yeniden kuruldu: kapsülün Durdur'u yine çalışır.
+    let son = std::time::Instant::now() + Duration::from_secs(40);
+    loop {
+        let b = g.bilgi().await;
+        if b["durdur"]["acik"] == true {
+            g.tikla(
+                b["durdur"]["x"].as_f64().unwrap(),
+                b["durdur"]["y"].as_f64().unwrap(),
+            )
+            .await;
+            if let Some(v) = al_sureli(&mut ws, 1_500).await
+                && v["tur"] == "dugme"
+            {
+                assert_eq!(v["dugme"], "durdur");
+                break;
+            }
+        }
+        assert!(std::time::Instant::now() < son, "katman yeniden kurulmadı: {b}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
     p.kapat().await;
 }

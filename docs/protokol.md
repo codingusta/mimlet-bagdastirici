@@ -156,7 +156,7 @@ bağlantı kapanır):
 | `dil` | `tr` ya da `en` (kapsülün dili; Mimlet'in dil ayarı) |
 | `liste` | En çok 32 öğe; kimlikler tekrar etmez; en çok bir `lider: true` |
 | `id` | Mimlet'in kimlik biçimi: `[A-Za-z0-9_-]{1,64}` |
-| `ad` | 1–40 karakter (UTF-16 birimi), yalnız boşluk değil; denetim karakteri, görünmez biçim karakteri (ör. yön çeviren), satır ve paragraf ayırıcı yok |
+| `ad` | 1–40 karakter (UTF-16 birimi), yalnız boşluk değil; denetim karakteri, görünmez biçim karakteri (ör. yön çeviren), görmezden gelinebilir karakter (Hangul dolgu harfleri, varyasyon seçicileri), Braille boşluğu, satır ve paragraf ayırıcı yok |
 | `renk` | `#rrggbb`, küçük harf onaltılık |
 
 Bağlantı kopunca program son listeyi unutur; yeni bağlantı listesini yeniden gönderir.
@@ -220,8 +220,14 @@ Durum makinesi:
   / Ready), Durdur ve Başlat düğmeleri; o halde geçersiz olan düğme devre dışıdır. Düğmeler klavyeyle odaklanır.
 - Kapsüle düşen fare ve klavye olayları sayfaya ulaşmaz. Programın kendi `tikla`'sı kapsüle düşmez: hedef kapsülün
   altındaysa `hedef_ortulu`, kapsülün düğmeleri hedef olarak hiç bulunmaz.
-- Sayfa `<dialog>` ile modal bir iletişim kutusu açarsa tarayıcı kutunun dışındaki her şeyi etkisiz kılar: imleçler
-  görünür kalır ama kapsülün düğmelerine o sırada basılamaz (Mimlet'teki Durdur her zaman çalışır).
+- Kapsül kendini sınar (her saniye ve her durumda): sayfa kökü etkisiz kılarsa (`inert`), modal `<dialog>` açarsa (tarayıcı
+  kutunun dışındaki her şeyi etkisiz kılar), tam ekrana geçerse (program tam ekranı kapatır), `document.open` ile belgeyi
+  yeniden yazarsa (dinleyiciler silinir; o belge boyunca), düğmeleri örterse ya da küçültürse, ya da katmanla onarım kavgasına
+  girerse kapsül **kullanılamaz** sayılır: düğmeler devre dışı kalır, kapsülde "Durdur'u Mimlet'te kullan" ("Use Stop in
+  Mimlet") yazar, durum programın kaydına girer. Kökteki `zoom` tersiyle dengelenir (kapsül gerçek boyutunda kalır). Mimlet'teki
+  Durdur her zaman çalışır.
+- Katman programın Chrome'una ayrı bir CDP bağlantısıyla bağlanır (bağlama `Runtime.enable` ister; sayfanın konsol seli yalnız
+  o bağlantıya düşer). O bağlantı koparsa katman artan aralıkla yeniden kurulur; komutlar ve adres denetimi etkilenmez.
 - Mimlet bağlantısı kopunca imleçler ve kapsül kalkar.
 
 ## 7. Kayıt
