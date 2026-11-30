@@ -25,6 +25,10 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 const KOKEN: &str = "http://localhost:5173";
 static SAYAC: AtomicU64 = AtomicU64::new(0);
+// Sınamaların Chrome'ları sırayla açılır: Windows'ta aynı anda açılan birkaç Chromium'da ilk gezinme ara sıra Chrome'un içinde,
+// istek ağa çıkmadan (Fetch kesmesinden önce) takılıyordu (paralel 20 koşuda 5 `zaman_asimi`, sırayla 12 koşuda 0). Programın
+// kendisi tek Chrome açar.
+static CHROME_SIRASI: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 type Ws = tokio_tungstenite::WebSocketStream<TcpStream>;
 
@@ -85,6 +89,7 @@ fn belirtec_hesapla(a: &SigningKey, koken: &str, son: i64, hesap: &str) -> Strin
 struct Program {
     calisan: Calisan,
     profil: PathBuf,
+    _sira: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Program {
@@ -96,6 +101,7 @@ impl Program {
 
 async fn program_ac(yerel_sayfa: bool) -> Option<Program> {
     let yol = chromium()?;
+    let sira = CHROME_SIRASI.lock().await;
     let profil = std::env::temp_dir().join(format!(
         "mimlet-bagdastirici-sinama-{}-{}",
         std::process::id(),
@@ -115,7 +121,11 @@ async fn program_ac(yerel_sayfa: bool) -> Option<Program> {
     })
     .await
     .unwrap();
-    Some(Program { calisan, profil })
+    Some(Program {
+        calisan,
+        profil,
+        _sira: sira,
+    })
 }
 
 /// Elle yazılmış yükseltme isteği; yanıtın durum kodunu döner (`Host` ve `Origin` sınamanın verdiğidir, `None`: yok).
