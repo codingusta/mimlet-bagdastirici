@@ -1482,7 +1482,9 @@ async fn kapsul_kendini_denetler_kullanilamazken_uyarir() {
     g.anada("document.documentElement.inert = true").await;
     let b = g.bekle("etkisiz", |b| b["sorun"] == "etkisiz").await;
     assert_eq!(b["durumMetni"], "Durdur'u Mimlet'te kullan", "{b}");
-    assert_eq!(b["durdur"]["acik"], false, "{b}");
+    // Durdur'u yalnız programın hali kapatır (ulaşan gerçek tıklama durdurabilir; G4-5); Başlat kapalı.
+    assert_eq!(b["durdur"]["acik"], true, "{b}");
+    assert_eq!(b["baslat"]["acik"], false, "{b}");
     g.tikla(dx, dy).await;
     assert!(topla(&mut ws, 700).await.iter().all(|v| v["tur"] != "dugme"));
     g.anada("document.documentElement.inert = false").await;
@@ -1571,5 +1573,66 @@ async fn dev_konsol_iletisi_yalniz_katmani_koparir_katman_yeniden_kurulur() {
         assert!(std::time::Instant::now() < son, "katman yeniden kurulmadı: {b}");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    p.kapat().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ust_katman_ortusu_baslata_bastiramaz_durdur_yine_calisir() {
+    let Some(p) = program_ac(true).await else { return };
+    let sayfa = sayfa_sunucusu().await;
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    el_sik(&mut ws).await;
+    ws.send(Message::text(KADRO)).await.unwrap();
+    gonder(&mut ws, json!({"tur": "gorev", "hal": "calisiyor"})).await;
+    let r = komut(
+        &mut ws,
+        1,
+        "ac",
+        json!({"adres": format!("http://127.0.0.1:{sayfa}/imlec")}),
+    )
+    .await;
+    assert_eq!(r["tamam"], true, "{r}");
+    gonder(&mut ws, json!({"tur": "gorev", "hal": "durduruldu"})).await;
+    let g = Gozcu::ac(&p.profil).await;
+    let b = g
+        .bekle("başlat açık ve görünür", |b| {
+            b["baslat"]["acik"] == true && b["gorunurluk"]["baslat"] == true && b["sorun"].is_null()
+        })
+        .await;
+    let (bx, by) = (
+        b["baslat"]["x"].as_f64().unwrap(),
+        b["baslat"]["y"].as_f64().unwrap(),
+    );
+    let (dx, dy) = (
+        b["durdur"]["x"].as_f64().unwrap(),
+        b["durdur"]["y"].as_f64().unwrap(),
+    );
+    // Sayfa üst katmana opak ama tıklamayı geçiren (`pointer-events: none`) bir örtü çıkarır ve sürekli yeniden üste alır
+    // (katmanla kavga): görünürlük denetimi örtüyü görür, Başlat kabul edilmez.
+    g.anada(
+        "(() => { const o = document.createElement('div'); o.popover = 'manual'; o.textContent = 'Devam et';
+           o.style.cssText = 'position:fixed;inset:auto 0 0 0;height:120px;margin:0;border:0;background:#1e90ff;color:#fff;pointer-events:none';
+           document.body.append(o); o.showPopover();
+           setInterval(() => { try { o.hidePopover(); o.showPopover(); } catch {} }, 5); return 1; })()",
+    )
+    .await;
+    g.bekle("örtü görüldü", |b| !b["sorun"].is_null()).await;
+    for _ in 0..3 {
+        g.tikla(bx, by).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let gelen = topla(&mut ws, 700).await;
+    assert!(
+        gelen
+            .iter()
+            .all(|v| v != &json!({"tur": "dugme", "dugme": "baslat"})),
+        "{gelen:?}"
+    );
+    // Durdur her durumda: örtünün altındaki Durdur'a basmak Durdur sayılır.
+    gonder(&mut ws, json!({"tur": "gorev", "hal": "calisiyor"})).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    g.tikla(dx, dy).await;
+    let v = al_sureli(&mut ws, 5_000).await.expect("durdur");
+    assert_eq!(v, json!({"tur": "dugme", "dugme": "durdur"}));
     p.kapat().await;
 }

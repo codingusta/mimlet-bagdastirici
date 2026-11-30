@@ -41,9 +41,9 @@ type Bekleyenler = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpHata>
 
 /// Dinleyenlere hiç verilmeyen olaylar. `Runtime.enable` (yalnız katmanın ayrı bağlantısında; bağlama için gerekir, W-071)
 /// sayfanın her konsol iletisini, istisnasını ve yürütme bağlamını olay olarak gönderir: sayfa bunlarla olay kanalını taşırıp
-/// düğme bildirimlerini kaçırtamasın. `Runtime` olaylarından yalnız `Runtime.bindingCalled` geçer. İleti sınırını aşan dev bir
-/// konsol iletisi bağlantıyı koparır: bu yüzden `Runtime` ana (denetim) bağlantısında hiç açılmaz; katman bağlantısı koparsa
-/// yalnız katman yeniden kurulur (güvenlik denetimi G3-2).
+/// düğme bildirimlerini kaçırtamasın. `Runtime` olaylarından yalnız `Runtime.bindingCalled` geçer; büyük iletiler ayrıştırılmadan
+/// atılır. İleti sınırını aşan dev bir konsol iletisi bağlantıyı koparır: bu yüzden `Runtime` ana (denetim) bağlantısında hiç
+/// açılmaz; katman bağlantısı koparsa yeniden kurulur, o sürede basmalar yoklamayla gelir (güvenlik denetimi G3-2, G4-2).
 fn gurultulu(method: &str) -> bool {
     method.starts_with("Runtime.") && method != "Runtime.bindingCalled"
 }

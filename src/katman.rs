@@ -144,6 +144,16 @@ pub fn betik(baglama: &str) -> String {
     format!("{betik}({});", Value::String(baglama.to_string()))
 }
 
+/// Katmanın bir işlevini çağıran ifade; katmanın durum sürümü eskiyse önce durumu verir (yeni belgede yoklamayı beklemeden
+/// imleç hareket etsin). Katman yoksa `null`.
+pub fn cagri_ifadesi(d: &KatmanDurumu, cagri: &str) -> String {
+    format!(
+        "(() => {{ const k = globalThis.__mimletKatman; if (!k) return null; if (k.surumu() < {}) k.durum({}); return k.{cagri}; }})()",
+        d.surum,
+        d.json()
+    )
+}
+
 /// Katmana durumu veren ifade.
 pub fn durum_ifadesi(d: &KatmanDurumu) -> String {
     format!(
@@ -204,9 +214,11 @@ mod sinama {
     }
 
     #[test]
-    fn betik_baglama_adi_dizge() {
-        let b = betik("__mimlet\"x");
-        assert!(b.ends_with(r#"("__mimlet\"x");"#));
+    fn betik_bicimi() {
+        let b = betik("__mimletDugme_x");
+        assert!(b.ends_with(r#"})("__mimletDugme_x");"#), "{}", &b[b.len() - 30..]);
         assert!(b.contains("SPDX-License-Identifier"));
+        let d = KatmanDurumu::default();
+        assert!(cagri_ifadesi(&d, "git(\"a\")").contains("k.surumu() < 0"));
     }
 }

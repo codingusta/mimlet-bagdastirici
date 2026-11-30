@@ -3,15 +3,19 @@
 // taç), bütün karakterler için tek Başlat/Durdur kapsülü.
 //
 // - Yalnız programın kendi sekmesinde, üst çerçevede ve programın yalıtılmış dünyasında çalışır (sayfanın JavaScript'i bu
-//   işlevleri, kapalı gölge kökü ve bağlamayı göremez). `Page.addScriptToEvaluateOnNewDocument` ile her yeni belgede yeniden
-//   kurulur; program durumu `__mimletKatman.durum(...)` ile verir (belge kurulunca `hazir` bildirilir).
+//   işlevleri ve kapalı gölge kökü göremez). `Page.addScriptToEvaluateOnNewDocument` ile her yeni belgede yeniden kurulur.
+// - Basılan düğme programa iki yoldan gider; program kimlikle tekilleştirir: (1) programın ayrı katman bağlantısındaki bağlama
+//   (yalnız bu yalıtılmış dünyaya açılır; anında, bekleyen bir gezinme sırasında da), (2) programın ana bağlantıdan yoklaması
+//   (`__mimletKatman.al()`, ~150 ms; katman bağlantısı koparsa da çalışır, güvenlik denetimi G4-2). Durum da yoklamayla verilir
+//   (`durum`; sürüm eskiyse). Yoklama 35 sn gelmezse (program yok ya da sayfa donmuş) kapsül kendini kullanılamaz sayar.
 // - Sayfa düzenini değiştirmez: tek bir sabit konumlu ana öğe (`pointer-events: none`), içinde kapalı gölge kök. Yalnız kapsül
 //   tıklanır; imleçler hiçbir fare olayını tutmaz (`tikla`'nın `elementFromPoint` denetimini engellemez). Stiller CSSOM ile
 //   verilir (sayfanın CSP'si engellemez). Sayfa ana öğeyi silerse ya da özniteliklerini değiştirirse geri konur; ana öğe üst
 //   katmandadır (`popover`) ve sayfa üst katmana bir şey çıkarınca yeniden üste alınır.
-// - Düğme yalnız gerçek kullanıcı tıklamasıyla (`isTrusted`) ve programın bağlamasıyla bildirilir; dinleyici pencerenin
-//   yakalama aşamasında, sayfanın betiklerinden önce kurulur ve kapsüle düşen olaylar sayfaya hiç ulaşmaz. Programın kendi
-//   `tikla`'sının noktasına düşen olay düğme sayılmaz.
+// - Düğme yalnız gerçek kullanıcı tıklamasıyla (`isTrusted`) sayılır; dinleyiciler pencerenin yakalama aşamasında, sayfanın
+//   betiklerinden önce kurulur ve kapsüle düşen olaylar (fare, işaretçi, dokunma, klavye, odak) sayfaya hiç ulaşmaz. Programın
+//   kendi `tikla`'sının noktasına düşen olay düğme sayılmaz. Başlat yalnız görünürken (IntersectionObserver v2) ve kapsül
+//   sağlamken kabul edilir; Durdur her zaman (durdurmak güvenlidir).
 // - Ad yalnız `textContent` ile yazılır; yazılan metin hiçbir zaman gösterilmez (yazarken yalnız noktalar).
 (function (BAGLAMA) {
   'use strict';
@@ -22,18 +26,25 @@
   } catch {
     // silinemezse de yalnız bu yalıtılmış dünyada görünür
   }
-  if (window !== window.top || typeof ilkBildirim !== 'function') return;
-  // Katman bu belgede zaten kurulu: programın katman bağlantısı yeniden kuruldu, yeni bağlama eski katmana verilir (G3-2).
+  if (window !== window.top) return;
+  // Katman bu belgede zaten kurulu (betik iki oturumdan kurulur ya da katman bağlantısı yeniden kuruldu): bağlama ona verilir.
   if (globalThis.__mimletKatman !== undefined) {
-    globalThis.__mimletKatman.baglama(ilkBildirim);
+    if (typeof ilkBildirim === 'function') globalThis.__mimletKatman.baglama(ilkBildirim);
     return;
   }
-  let bildirim = ilkBildirim;
-  const bildir = (s) => {
+  let bildirim = typeof ilkBildirim === 'function' ? ilkBildirim : null;
+  /** Basılan düğmeler (`ad:kimlik`; program `al()` ile de okur, kimlikle tekilleştirir). */
+  const BELGE = crypto.randomUUID().slice(0, 8);
+  let sayac = 0;
+  const basmalar = [];
+  const bildir = (ad) => {
+    sayac += 1;
+    const b = `${ad}:${BELGE}-${sayac}`;
+    if (basmalar.length < 16) basmalar.push(b);
     try {
-      bildirim(s);
+      bildirim?.(b);
     } catch {
-      // bağlama yoksa (program koptu) bildirim gitmez
+      // bağlama koptuysa yoklama iletir
     }
   };
 
@@ -99,7 +110,7 @@
 @keyframes halka { from { transform: scale(.35); opacity: .95; } to { transform: scale(1.6); opacity: 0; } }
 .kapsul { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
   min-height: 44px; padding: 6px 6px 6px 16px; border-radius: 999px; pointer-events: auto; user-select: none;
-  background: rgba(20,22,26,.72); -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%);
+  background: rgba(20,22,26,.86);
   box-shadow: 0 8px 28px rgba(0,0,0,.28), inset 0 0 0 1px rgba(255,255,255,.09);
   color: #f4f5f7; font: 600 13px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; white-space: nowrap; }
 .marka { font-weight: 700; letter-spacing: .01em; }
@@ -128,39 +139,82 @@ button svg { width: 12px; height: 12px; flex: none; }
   // --- Olay bekçisi: sayfanın betiklerinden önce kurulur ---------------------------------------------------------------
   let host = null;
   let kok = null;
+  // Kapsüle düşen her olay sayfadan saklanır (zamanlama ve nişan bilgisi de; güvenlik denetimi G4-4).
   const KORUNAN = [
     'pointerdown',
     'pointerup',
     'pointercancel',
+    'pointermove',
+    'pointerrawupdate',
+    'pointerover',
+    'pointerout',
+    'pointerenter',
+    'pointerleave',
+    'gotpointercapture',
+    'lostpointercapture',
     'mousedown',
     'mouseup',
+    'mousemove',
+    'mouseover',
+    'mouseout',
+    'mouseenter',
+    'mouseleave',
     'click',
     'dblclick',
     'auxclick',
     'contextmenu',
+    'touchstart',
+    'touchmove',
+    'touchend',
+    'touchcancel',
     'keydown',
     'keyup',
     'keypress',
+    'focusin',
+    'focusout',
   ];
-  const bekci = (e) => {
-    if (host === null || e.target !== host) return;
-    // Kapsüle düşen olay sayfaya (ve `tikla`'nın bekçisine) ulaşmaz.
-    e.stopImmediatePropagation();
-    if (e.type !== 'click' || !e.isTrusted) return;
+  const yapayTik = (e) => {
     // Programın kendi `tikla`'sı (CDP fare olayı da `isTrusted`'tır) düğme sayılmaz.
     const y = globalThis.__mimletYapayTik;
-    if (
+    return (
       y !== undefined &&
       performance.now() < y.son &&
       Math.abs(e.clientX - y.x) < 3 &&
       Math.abs(e.clientY - y.y) < 3
-    )
+    );
+  };
+  const icinde = (d, x, y) => {
+    if (d === null) return false;
+    const r = d.getBoundingClientRect();
+    return r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  };
+  const bekci = (e) => {
+    if (host === null) return;
+    if (e.target !== host) {
+      // Kapsülün düğmesinin üstüne düşen ama ana öğeye gitmeyen gerçek tıklama: kapsülü bir şey örtüyor (G4-1). Sayfaya gitmez;
+      // Durdur'un yerindeyse Durdur sayılır (durdurmak güvenlidir), kapsül bir süre kullanılamaz sayılır.
+      if (e.type === 'click' && e.isTrusted && !yapayTik(e)) {
+        const durdurda = icinde(dugmeDurdur, e.clientX, e.clientY);
+        if (durdurda || icinde(dugmeBaslat, e.clientX, e.clientY)) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          ortuTasti = performance.now();
+          if (durdurda && son?.durdur_acik === true) bildir('durdur');
+          saglikDenetle();
+        }
+      }
       return;
+    }
+    // Kapsüle düşen olay sayfaya (ve `tikla`'nın bekçisine) ulaşmaz.
+    e.stopImmediatePropagation();
+    if (e.type !== 'click' || !e.isTrusted || yapayTik(e)) return;
     const el = e.detail === 0 ? kok.activeElement : kok.elementFromPoint(e.clientX, e.clientY);
     const d = el instanceof Element ? el.closest('button[data-dugme]') : null;
     if (d === null || d.disabled) return;
     const ad = d.getAttribute('data-dugme');
-    if (ad === 'durdur' || ad === 'baslat') bildir(ad);
+    if (ad === 'durdur') bildir('durdur');
+    // Başlat yalnız görünürken ve kapsül sağlamken (görünmez örtüyle bastırılamaz; G4-3).
+    else if (ad === 'baslat' && gorunur.baslat === true && sorunBul() === null) bildir('baslat');
   };
   // `document.open` penceredeki ve belgedeki bütün dinleyicileri siler (güvenlik denetimi G3-1): her denetimde nöbetçi bir olayla
   // anlaşılır; dinleyiciler yeniden kurulur ama artık sayfanınkilerden sonradır, kapsül bu belge boyunca kullanılamaz sayılır.
@@ -168,12 +222,14 @@ button svg { width: 12px; height: 12px; flex: none; }
   let nobetGeldi = false;
   let belgeBozuk = false;
   const dinleyicileriKur = () => {
-    for (const o of KORUNAN) window.addEventListener(o, bekci, true);
+    for (const o of KORUNAN)
+      window.addEventListener(o, bekci, o.startsWith('touch') ? { capture: true, passive: true } : true);
     window.addEventListener(NOBET, () => {
       nobetGeldi = true;
     });
     window.addEventListener('resize', boyutDegisti);
-    document.addEventListener('toggle', ustAcildi, true);
+    // Pencerenin yakalama aşamasında (sayfa durduramaz; G4-1).
+    window.addEventListener('toggle', ustAcildi, true);
     // `documentElement` henüz yoksa (belgenin en başı) gelince yerleştirilir.
     document.addEventListener('readystatechange', () => yerlestir(), true);
   };
@@ -243,6 +299,12 @@ button svg { width: 12px; height: 12px; flex: none; }
   let zoom = 1;
   /** Kapsül kullanılamıyorsa nedeni (kapalı kod), değilse `null`. */
   let sorun = null;
+  /** IntersectionObserver v2'nin son görünürlük kaydı (bilinmiyorsa `null`). */
+  const gorunur = { durdur: null, baslat: null };
+  let gorunurlukGozcusu = null;
+  /** Kapsülün örtüldüğü son an (5 sn kullanılamaz sayılır) ve programın son yoklaması. */
+  let ortuTasti = -Infinity;
+  let sonOkuma = -Infinity;
   const HOST_STILI =
     'all: initial !important; display: block !important; position: fixed !important; inset: 0 !important; ' +
     'width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; ' +
@@ -289,11 +351,29 @@ button svg { width: 12px; height: 12px; flex: none; }
     if (document.documentElement) gozcu.observe(document.documentElement, { childList: true });
     gozcu.observe(host, { attributes: true });
     ustGozcu.observe(document, { subtree: true, attributes: true, attributeFilter: ['open'] });
-    bosSayaci = setInterval(() => {
-      bosDenetle();
-      saglikDenetle();
-    }, 1000);
+    // Görünürlük (IntersectionObserver v2): üstüne çizilen saydam ya da `pointer-events: none` örtüyü de görür (G4-3). Kapsülde
+    // `backdrop-filter` yoktur: Chromium onu görünürlüğü bozan etki sayar (denendi).
+    try {
+      gorunurlukGozcusu = new IntersectionObserver(
+        (kayitlar) => {
+          for (const k of kayitlar) {
+            if (k.target === dugmeDurdur) gorunur.durdur = k.isVisible === true;
+            else if (k.target === dugmeBaslat) gorunur.baslat = k.isVisible === true;
+          }
+          saglikDenetle();
+        },
+        { trackVisibility: true, delay: 100 },
+      );
+      gorunurlukGozcusu.observe(dugmeDurdur);
+      gorunurlukGozcusu.observe(dugmeBaslat);
+    } catch {
+      // görünürlük izlenemiyorsa Başlat kabul edilmez (gorunur.baslat null kalır)
+    }
+    sonOkuma = performance.now();
+    bosSayaci = setInterval(bosDenetle, 1000);
+    saglikSayaci = setInterval(saglikDenetle, 200);
   };
+  let saglikSayaci = null;
 
   const stilUygula = () => {
     host.style.cssText = `${HOST_STILI} zoom: ${zoom} !important;`;
@@ -397,6 +477,9 @@ button svg { width: 12px; height: 12px; flex: none; }
     }
     if (document.querySelector(':modal') !== null) return 'modal';
     if (performance.now() - onarimTasti < 2000) return 'onarim';
+    if (performance.now() - ortuTasti < 5000) return 'ortulu';
+    if (performance.now() - sonOkuma > 35_000) return 'baglanti';
+    if (gorunur.durdur === false || gorunur.baslat === false) return 'gorunmuyor';
     for (const d of [dugmeDurdur, dugmeBaslat]) {
       const r = d.getBoundingClientRect();
       if (r.width < 24 || r.height < 24) return 'kucuk';
@@ -409,14 +492,14 @@ button svg { width: 12px; height: 12px; flex: none; }
     if (host === null) return;
     nobetDenetle();
     zoomDuzelt();
-    let s = sorunBul();
-    if (s === 'ortulu') {
+    const s = sorunBul();
+    // Örtü görüldü: yeniden üste alınır ama kapsül 5 sn kullanılamaz sayılır (sayfa hemen yeniden örtebilir; G4-1).
+    if (s === 'ortulu' && performance.now() - ortuTasti >= 5000) {
+      ortuTasti = performance.now();
       ustAl();
-      s = sorunBul();
     }
     if (s === sorun) return;
     sorun = s;
-    bildir(s === null ? 'saglam' : 'sorun');
     if (son !== null) kapsuluCiz(son);
   };
 
@@ -535,6 +618,12 @@ button svg { width: 12px; height: 12px; flex: none; }
     ustGozcu.disconnect();
     if (bosSayaci !== null) clearInterval(bosSayaci);
     bosSayaci = null;
+    if (saglikSayaci !== null) clearInterval(saglikSayaci);
+    saglikSayaci = null;
+    gorunurlukGozcusu?.disconnect();
+    gorunurlukGozcusu = null;
+    gorunur.durdur = null;
+    gorunur.baslat = null;
     for (const i of imlecler.values()) {
       clearTimeout(i.zaman);
       clearTimeout(i.yazma);
@@ -578,7 +667,8 @@ button svg { width: 12px; height: 12px; flex: none; }
     durumMetni.textContent = sorun === null ? m[hal] : m.sorun;
     dugmeDurdur.lastChild.textContent = m.durdur;
     dugmeDurdur.setAttribute('aria-label', m.durdurEtiket);
-    dugmeDurdur.disabled = sorun !== null || s.durdur_acik !== true;
+    // Durdur'u yalnız programın hali kapatır: kapsüle ulaşan gerçek tıklama her zaman durdurabilir (G4-5).
+    dugmeDurdur.disabled = s.durdur_acik !== true;
     dugmeBaslat.lastChild.textContent = m.baslat;
     dugmeBaslat.setAttribute('aria-label', m.baslatEtiket);
     dugmeBaslat.disabled = sorun !== null || s.baslat_acik !== true;
@@ -647,6 +737,7 @@ button svg { width: 12px; height: 12px; flex: none; }
       gorunur: host !== null && getComputedStyle(host).display !== 'none' && getComputedStyle(host).visibility !== 'hidden',
       ustKatman: host !== null && host.matches(':popover-open'),
       sorun,
+      gorunurluk: { ...gorunur },
       metin: kok?.textContent ?? '',
       hal: kapsul?.getAttribute('data-hal') ?? null,
       durumMetni: durumMetni?.textContent ?? null,
@@ -681,16 +772,19 @@ button svg { width: 12px; height: 12px; flex: none; }
       halka,
       yaziyor,
       bilgi,
-      // Programın katman bağlantısı yeniden kurulunca yeni bağlama (yalnız bu yalıtılmış dünyadan çağrılabilir).
+      // Programın yoklaması: basılan düğmeler, katmanın durum sürümü ve sorunu (yalnız bu yalıtılmış dünyadan çağrılabilir).
+      al: () => {
+        sonOkuma = performance.now();
+        return { surum, basmalar: basmalar.splice(0), sorun };
+      },
+      surumu: () => surum,
+      // Programın katman bağlantısı yeniden kurulunca yeni bağlama.
       baglama: (fn) => {
-        if (typeof fn !== 'function') return;
-        bildirim = fn;
-        bildir('hazir');
+        if (typeof fn === 'function') bildirim = fn;
       },
     }),
     writable: false,
     configurable: false,
     enumerable: false,
   });
-  bildir('hazir');
 });

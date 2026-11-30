@@ -196,8 +196,8 @@ Durum makinesi:
 - **Başlat** yalnız `hal=durduruldu` iken, Durdur'un yanıtı beklenmiyorken ve komut sürmüyorken açıktır; basılınca program
   yalnız `dugme: baslat` gönderir, bekletmeyi kendisi kaldırmaz. Mimlet sürdürürse `hal=calisiyor`, sürdüremezse `hal=bos`
   gönderir. Bekletmede komut yürümediği için yapay zekâ Başlat'a basamaz.
-- Basma oranı sınırlıdır: iki basma arası en az 400 ms, 10 sn'de en çok 8 basma; fazlası yok sayılır. Devre dışı düğmeye
-  basma yok sayılır.
+- Başlat'ın oranı sınırlıdır: kabul edilen iki Başlat arası en az 400 ms, 10 sn'de en çok 8; fazlası yok sayılır (yok sayılan
+  basma sayılmaz). Durdur oran sınırından muaftır (durdurmak her zaman güvenlidir). Devre dışı düğmeye basma yok sayılır.
 - Durum Mimlet sayfasının yeniden bağlanmasında korunur; hesap değişince sıfırlanır.
 
 ## 6. Katman: imleçler ve kapsül
@@ -218,16 +218,21 @@ Durum makinesi:
   içine verir; kullanıcının (işletim sisteminin) fare imleci hareket etmez.
 - Kapsül altta ortadadır: "Mimlet", durum noktası ve metni (Çalışıyor / Durduruldu / Hazır; İngilizcede Running / Stopped
   / Ready), Durdur ve Başlat düğmeleri; o halde geçersiz olan düğme devre dışıdır. Düğmeler klavyeyle odaklanır.
-- Kapsüle düşen fare ve klavye olayları sayfaya ulaşmaz. Programın kendi `tikla`'sı kapsüle düşmez: hedef kapsülün
-  altındaysa `hedef_ortulu`, kapsülün düğmeleri hedef olarak hiç bulunmaz.
-- Kapsül kendini sınar (her saniye ve her durumda): sayfa kökü etkisiz kılarsa (`inert`), modal `<dialog>` açarsa (tarayıcı
+- Kapsüle düşen fare, işaretçi, dokunma, klavye ve odak olayları sayfaya ulaşmaz. Programın kendi `tikla`'sı kapsüle düşmez:
+  hedef kapsülün altındaysa `hedef_ortulu`, kapsülün düğmeleri hedef olarak hiç bulunmaz.
+- Basılan düğme programa iki yoldan gelir, program kimlikle tekilleştirir: programın ayrı katman bağlantısındaki bağlama (anında;
+  bekleyen bir gezinme sırasında da) ve programın ana bağlantıdan yoklaması (~150 ms; katman bağlantısı koparsa da çalışır).
+  Bağlama `Runtime.enable` ister; bu yalnız katman bağlantısında açılır: sayfanın konsol seli komutları ve adres denetimini
+  etkilemez, o bağlantı koparsa yeniden kurulur.
+- Kapsül kendini sınar (200 ms'de bir ve her durumda): sayfa kökü etkisiz kılarsa (`inert`), modal `<dialog>` açarsa (tarayıcı
   kutunun dışındaki her şeyi etkisiz kılar), tam ekrana geçerse (program tam ekranı kapatır), `document.open` ile belgeyi
-  yeniden yazarsa (dinleyiciler silinir; o belge boyunca), düğmeleri örterse ya da küçültürse, ya da katmanla onarım kavgasına
-  girerse kapsül **kullanılamaz** sayılır: düğmeler devre dışı kalır, kapsülde "Durdur'u Mimlet'te kullan" ("Use Stop in
-  Mimlet") yazar, durum programın kaydına girer. Kökteki `zoom` tersiyle dengelenir (kapsül gerçek boyutunda kalır). Mimlet'teki
-  Durdur her zaman çalışır.
-- Katman programın Chrome'una ayrı bir CDP bağlantısıyla bağlanır (bağlama `Runtime.enable` ister; sayfanın konsol seli yalnız
-  o bağlantıya düşer). O bağlantı koparsa katman artan aralıkla yeniden kurulur; komutlar ve adres denetimi etkilenmez.
+  yeniden yazarsa (dinleyiciler silinir; o belge boyunca), düğmeleri örterse (saydam ya da tıklamayı geçiren örtü de:
+  görünürlük denetimi, IntersectionObserver v2) ya da küçültürse, katmanla onarım kavgasına girerse ya da program yoklamazsa
+  (35 sn) kapsül **kullanılamaz** sayılır: Başlat devre dışı kalır ve kabul edilmez, kapsülde "Durdur'u Mimlet'te kullan"
+  ("Use Stop in Mimlet") yazar, durum programın kaydına girer. Örtü görülünce kapsül yeniden üste alınır ama 5 sn kullanılamaz
+  sayılır. Durdur'u yalnız görevin hali kapatır: kapsüle ulaşan gerçek tıklama her zaman durdurur; düğmenin üstündeki bir
+  örtüye düşen tıklama da Durdur sayılır ve sayfaya gitmez. Kökteki `zoom` tersiyle dengelenir. Mimlet'teki Durdur her zaman
+  çalışır.
 - Mimlet bağlantısı kopunca imleçler ve kapsül kalkar.
 
 ## 7. Kayıt

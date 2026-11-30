@@ -185,7 +185,7 @@ async fn katman_cagir(
             Err(_) => return Value::Null,
         },
     };
-    let ifade = format!("(() => {{ const k = globalThis.__mimletKatman; return k ? k.{cagri} : null; }})()");
+    let ifade = t.katman_cagri_ifadesi(cagri);
     t.degerlendir(cdp, sekme, baglam, &ifade, false)
         .await
         .unwrap_or(Value::Null)

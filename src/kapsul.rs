@@ -8,8 +8,9 @@
 //!   kendi Durdur'u (`hal=durduruldu`) da bekletmeye geçirir ve süren komutu keser.
 //! - **Başlat** yalnız `hal=durduruldu` iken, onay beklenmiyorken ve komut sürmüyorken açıktır; basılınca program yalnız
 //!   `dugme: baslat` gönderir, bekletmeyi kendisi kaldırmaz. Bekletmede komut yürümediği için yapay zekâ Başlat'a basamaz.
-//! - Basma oranı sınırlıdır: iki basma arası en az `ARALIK`, `PENCERE` içinde en çok `PENCERE_EN_COK` basma (fazlası yok
-//!   sayılır).
+//! - Başlat'ın oranı sınırlıdır: kabul edilen iki Başlat arası en az `ARALIK`, `PENCERE` içinde en çok `PENCERE_EN_COK` (fazlası
+//!   yok sayılır, yok sayılan basma sayılmaz). Durdur oran sınırından muaftır: durdurmak her zaman güvenlidir (güvenlik denetimi
+//!   G4-5).
 //!
 //! Durum bağlantılar arasında korunur (Mimlet sayfası yeniden bağlanabilir); onay beklenirken yeniden bağlanılırsa
 //! `dugme: durdur` yeniden gönderilir. Hesap değişince sıfırlanır.
@@ -84,6 +85,7 @@ impl Kapsul {
         self.hal
     }
 
+    /// Başlat'ın oranı uygun mu (kabul edilen basmalara göre; yok sayılan basma sayılmaz).
     fn oran(&mut self, simdi: Instant) -> bool {
         while self
             .basmalar
@@ -96,19 +98,11 @@ impl Kapsul {
             .basmalar
             .back()
             .is_some_and(|t| simdi.saturating_duration_since(*t) < ARALIK);
-        let dolu = self.basmalar.len() >= PENCERE_EN_COK;
-        self.basmalar.push_back(simdi);
-        if self.basmalar.len() > PENCERE_EN_COK * 2 {
-            self.basmalar.pop_front();
-        }
-        !yakin && !dolu
+        !yakin && self.basmalar.len() < PENCERE_EN_COK
     }
 
-    /// Kullanıcı kapsülde Durdur'a bastı. `komut_suruyor`: programda bir komut yürüyor.
-    pub fn durdur_basildi(&mut self, simdi: Instant, komut_suruyor: bool) -> Karar {
-        if !self.oran(simdi) {
-            return Karar::Yoksay("oran");
-        }
+    /// Kullanıcı kapsülde Durdur'a bastı. `komut_suruyor`: programda bir komut yürüyor. Oran sınırı yoktur.
+    pub fn durdur_basildi(&mut self, _simdi: Instant, komut_suruyor: bool) -> Karar {
         if self.bekletme || (self.hal != GorevHali::Calisiyor && !komut_suruyor) {
             return Karar::Yoksay("gecersiz");
         }
@@ -126,6 +120,7 @@ impl Kapsul {
         if !self.baslat_acik() || komut_suruyor {
             return Karar::Yoksay("gecersiz");
         }
+        self.basmalar.push_back(simdi);
         self.baslat_gonderildi = true;
         Karar::Gonder("baslat")
     }
@@ -274,37 +269,46 @@ mod sinama {
     }
 
     #[test]
-    fn basma_orani_sinirli() {
+    fn baslat_orani_sinirli_durdur_muaf() {
         let mut k = Kapsul::yeni();
         let t = t0();
+        let ms = |n: u64| t + Duration::from_millis(n);
         k.gorev(GorevHali::Calisiyor);
         assert_eq!(k.durdur_basildi(t, false), Karar::Gonder("durdur"));
         k.gorev(GorevHali::Durduruldu);
-        // 400 ms içindeki ikinci basma.
-        assert_eq!(
-            k.baslat_basildi(t + Duration::from_millis(100), false),
-            Karar::Yoksay("oran")
-        );
-        assert_eq!(
-            k.baslat_basildi(t + Duration::from_millis(600), false),
-            Karar::Gonder("baslat")
-        );
-        // Pencerede en çok 8 basma: aralıklı basmalar da sınırlanır.
+        // Durdur'dan hemen sonra Başlat (Durdur orana sayılmaz).
+        assert_eq!(k.baslat_basildi(ms(100), false), Karar::Gonder("baslat"));
+        // Başlat'tan hemen sonra Durdur her zaman geçer.
+        k.gorev(GorevHali::Calisiyor);
+        assert_eq!(k.durdur_basildi(ms(150), false), Karar::Gonder("durdur"));
+        k.gorev(GorevHali::Durduruldu);
+        // Kabul edilen iki Başlat arası en az 400 ms; yok sayılan basma sayılmaz.
+        assert_eq!(k.baslat_basildi(ms(300), false), Karar::Yoksay("oran"));
+        assert_eq!(k.baslat_basildi(ms(450), false), Karar::Yoksay("oran"));
+        assert_eq!(k.baslat_basildi(ms(520), false), Karar::Gonder("baslat"));
+        // Panik tıklaması: 10 ms arayla 20 Durdur, hepsi geçer.
+        let mut k = Kapsul::yeni();
+        for n in 0..20u64 {
+            // Mimlet her Durdur'u onaylar (`bos`), sonra yeni görev başlar.
+            k.gorev(GorevHali::Bos);
+            k.gorev(GorevHali::Calisiyor);
+            assert_eq!(k.durdur_basildi(ms(10 * n), false), Karar::Gonder("durdur"));
+        }
+        // Pencerede en çok 8 Başlat.
         let mut k = Kapsul::yeni();
         let mut gecen = 0;
         for n in 0..20u64 {
-            k.gorev(GorevHali::Calisiyor);
-            if let Karar::Gonder(_) = k.durdur_basildi(t + Duration::from_millis(450 * n), false) {
+            k.gorev(GorevHali::Durduruldu);
+            if let Karar::Gonder(_) = k.baslat_basildi(ms(450 * n), false) {
                 gecen += 1;
             }
-            k.gorev(GorevHali::Bos);
         }
         assert_eq!(gecen, PENCERE_EN_COK);
-        // Pencere geçince yeniden basılır.
-        k.gorev(GorevHali::Calisiyor);
+        // Pencere geçince yeniden.
+        k.gorev(GorevHali::Durduruldu);
         assert_eq!(
-            k.durdur_basildi(t + Duration::from_secs(60), false),
-            Karar::Gonder("durdur")
+            k.baslat_basildi(t + Duration::from_secs(60), false),
+            Karar::Gonder("baslat")
         );
     }
 
