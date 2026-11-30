@@ -13,6 +13,14 @@ cd "$(dirname "$0")/.."
 # cargo'nun klasörü yolda değilse eklenir.
 if [ -d "$HOME/.cargo/bin" ]; then PATH="$HOME/.cargo/bin:$PATH"; fi
 
+# Windows GNU araç zinciri: raw-dylib (windows-sys 0.61) dlltool ve assembler ister. Yolda yoksa MinGW-w64 aranır:
+# önce MINGW_BIN, sonra winget'in kurduğu WinLibs (bkz. docs/gelistirme.md).
+if ! command -v dlltool >/dev/null 2>&1; then
+  for d in "${MINGW_BIN:-}" "$(cygpath -u "${LOCALAPPDATA:-}" 2>/dev/null)"/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.*/mingw64/bin; do
+    if [ -n "$d" ] && [ -x "$d/dlltool.exe" ]; then PATH="$d:$PATH"; break; fi
+  done
+fi
+
 hata=0
 eksik=0
 adim() { printf '\n== %s\n' "$1"; }

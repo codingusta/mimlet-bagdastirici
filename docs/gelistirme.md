@@ -7,8 +7,9 @@
   - C kodlu crate kullanılmaz (`ring`, `aws-lc-rs`, `openssl`; `deny.toml`'da yasak). Program TLS kullanmaz: Mimlet'e
     `ws://127.0.0.1`, Chrome'a `ws://127.0.0.1` ile bağlanır.
   - `raw-dylib` kullanan bağımlılıklar (`windows-sys` 0.61) `dlltool` ve bir assembler ister: MinGW-w64 (ör. WinLibs)
-    kurulu ve `bin` klasörü PATH'te olmalıdır. `tokio` 1.54 ve sonrası kullanılır (RUSTSEC-2026-0386; 1.47 çizgisinde
-    düzeltme yok).
+    kurulu olmalıdır. `scripts/denetim.sh` `dlltool`'u yolda bulamazsa önce `MINGW_BIN`'e, sonra winget'in
+    WinLibs kurulumuna (`%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.*\mingw64\bin`) bakar.
+    `tokio` 1.54 ve sonrası kullanılır (RUSTSEC-2026-0386; 1.47 çizgisinde düzeltme yok).
 
 ## Derleme
 
