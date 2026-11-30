@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+# cargo-deny yapılandırması (B-7: bağımlılıkların lisansları Apache-2.0 ile uyumlu olmalı). `scripts/denetim.sh` çalıştırır.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Apache-2.0 ile birlikte dağıtılabilen izin verici lisanslar. "A OR B" ifadesinde biri yeterlidir.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Windows GNU araç zinciriyle derlenmeyen ya da TLS getiren crate'ler (program TLS kullanmaz; C derleyicisi yoktur).
+deny = [
+    { crate = "ring" },
+    { crate = "aws-lc-rs" },
+    { crate = "aws-lc-sys" },
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    { crate = "native-tls" },
+    { crate = "rustls" },
+    { crate = "cc" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

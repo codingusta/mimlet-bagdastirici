@@ -17,3 +17,15 @@ Apache License 2.0; ayrıntı için `LICENSE` ve `NOTICE` dosyalarına bak.
 Licensed under the Apache License, Version 2.0; see `LICENSE` and `NOTICE`.
 
 **Mimlet adı ve logosu bu lisansla verilmez.** / **The Mimlet name and logo are not licensed under this license.**
+
+## Kullanım / Usage
+
+```sh
+mimlet-bagdastirici --genel-anahtar <base64url>
+```
+
+Program açıkken konsol penceresinde kısa bir durum satırı görünür; kapatmak için pencereyi kapat. Mimlet sayfası
+programa kendisi bağlanır. Ayrıntı: `docs/protokol.md` (ileti sözleşmesi, sürüm 1) ve `docs/gelistirme.md`.
+
+While running, a short status line is shown in the console window; close the window to quit. The Mimlet page connects
+by itself. See `docs/protokol.md` (message contract, version 1) and `docs/gelistirme.md`.
