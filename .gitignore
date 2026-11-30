@@ -1,0 +1,18 @@
+# Derleme çıktısı / build output
+/target/
+
+# Ortam dosyaları ve sırlar asla depoya girmez / environment files and secrets never enter the repo
+.env
+.env.*
+*.pem
+*.key
+
+# Sınamaların geçici dosyaları / temporary test files
+/sinama-cikti/
+
+# Düzenleyici ve işletim sistemi / editor and OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
