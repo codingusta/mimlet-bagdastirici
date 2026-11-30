@@ -15,6 +15,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let stdin_izle = a.stdin_izle;
     let calisan = match baslat(a).await {
         Ok(c) => c,
         Err(_) => {
@@ -29,7 +30,14 @@ async fn main() -> ExitCode {
         "Mimlet bağdaştırıcısı açık. Kapatmak için bu pencereyi kapat.",
         "The Mimlet adapter is running. Close this window to quit.",
     );
-    bitisi_bekle().await;
+    if stdin_izle {
+        tokio::select! {
+            _ = bitisi_bekle() => {}
+            _ = stdin_kapanisi() => {}
+        }
+    } else {
+        bitisi_bekle().await;
+    }
     calisan.kapat().await;
     ExitCode::SUCCESS
 }
@@ -56,4 +64,18 @@ async fn bitisi_bekle() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+
+/// Yalnız sınama (`--stdin-izle`): standart girdi kapanınca (sınayan süreç bitti) döner.
+async fn stdin_kapanisi() {
+    let _ = tokio::task::spawn_blocking(|| {
+        let mut tampon = [0u8; 64];
+        loop {
+            match std::io::Read::read(&mut std::io::stdin(), &mut tampon) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
 }

@@ -31,6 +31,8 @@ pub const SURUM: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone)]
 pub struct Ayarlar {
     pub port: u16,
+    /// Yalnız sınama: standart girdi kapanınca çık (`main.rs`).
+    pub stdin_izle: bool,
     pub anahtarlar: Vec<VerifyingKey>,
     pub kokenler: Vec<String>,
     pub chrome: ChromeAyari,

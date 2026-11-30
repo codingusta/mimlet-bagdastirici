@@ -7,7 +7,8 @@
 //!   değildir; yayın anahtarı ileride derlemeye girer.
 //! - `--chrome <yol>`: Chrome standart yolda değilse.
 //!
-//! Yalnız sınama derlemesi (`--features sinama`): `--port`, `--profil`, `--basliksiz`, `--ek-koken`, `--yerel-sayfa`.
+//! Yalnız sınama derlemesi (`--features sinama`): `--port`, `--profil`, `--basliksiz`, `--ek-koken`, `--yerel-sayfa`,
+//! `--stdin-izle` (standart girdi kapanınca Chrome'u kapatıp çık; tarayıcı sınamasının temiz kapanışı).
 //! Yayın derlemesinde bu bayraklar yoktur; verilirse program açılmaz.
 
 use crate::belirtec::genel_anahtar_coz;
@@ -43,6 +44,8 @@ pub fn coz(argumanlar: Vec<String>, ortam_anahtari: Option<String>) -> Result<Ay
     #[allow(unused_mut)]
     let mut yerel_sayfa = false;
     #[allow(unused_mut)]
+    let mut stdin_izle = false;
+    #[allow(unused_mut)]
     let mut kokenler: Vec<String> = VARSAYILAN_KOKENLER.iter().map(|s| s.to_string()).collect();
     let mut i = argumanlar.into_iter();
     while let Some(a) = i.next() {
@@ -65,6 +68,8 @@ pub fn coz(argumanlar: Vec<String>, ortam_anahtari: Option<String>) -> Result<Ay
             "--basliksiz" => basliksiz = true,
             #[cfg(feature = "sinama")]
             "--yerel-sayfa" => yerel_sayfa = true,
+            #[cfg(feature = "sinama")]
+            "--stdin-izle" => stdin_izle = true,
             #[cfg(feature = "sinama")]
             "--ek-koken" => {
                 let k = deger("--ek-koken")?;
@@ -100,6 +105,7 @@ pub fn coz(argumanlar: Vec<String>, ortam_anahtari: Option<String>) -> Result<Ay
     }
     Ok(Ayarlar {
         port,
+        stdin_izle,
         anahtarlar,
         kokenler,
         chrome: ChromeAyari {
@@ -152,7 +158,14 @@ mod sinama {
     #[cfg(not(feature = "sinama"))]
     #[test]
     fn sinama_bayraklari_yayinda_yok() {
-        for b in ["--port", "--profil", "--basliksiz", "--yerel-sayfa", "--ek-koken"] {
+        for b in [
+            "--port",
+            "--profil",
+            "--basliksiz",
+            "--yerel-sayfa",
+            "--ek-koken",
+            "--stdin-izle",
+        ] {
             assert!(
                 coz(v(&["--genel-anahtar", &anahtar(), b, "1"]), None).is_err(),
                 "{b}"

@@ -100,6 +100,7 @@ async fn program_ac(yerel_sayfa: bool) -> Option<Program> {
     ));
     let calisan = baslat(Ayarlar {
         port: 0,
+        stdin_izle: false,
         anahtarlar: vec![anahtar().verifying_key()],
         kokenler: koken::VARSAYILAN_KOKENLER.iter().map(|s| s.to_string()).collect(),
         chrome: ChromeAyari {
