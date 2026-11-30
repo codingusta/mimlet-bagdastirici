@@ -1,8 +1,12 @@
-# Mimlet bağdaştırıcısı protokolü · sürüm 1
+# Mimlet bağdaştırıcısı protokolü · sürüm 2
 
 Bu belge Mimlet web uygulaması ile Mimlet bağdaştırıcısı (bu depo) arasındaki ileti sözleşmesidir. Aynı sürüm Mimlet
 deposunda da aynı metinle durur. Sözleşmede uyumsuz bir değişiklik sürümü artırır; program desteklemediği sürümü kabul
 etmez.
+
+Sürüm 2 (W-071) sürüm 1'e karakterlerin imleçlerini ve tek Başlat/Durdur kapsülünü ekler: `komut`'ta isteğe bağlı
+`karakter`, yeni `karakterler` ve `gorev` iletileri, yeni `dugme` olayı ve `duraklatildi` kodu (bölüm 3, 4, 5). Sürüm 1
+istemcisi 4426 ile reddedilir; yayın olmadığı için geçiş dönemi yoktur.
 
 ## 1. Bağlantı
 
@@ -28,13 +32,13 @@ etmez.
 program bağlantıyı kapatır.
 
 ```json
-{ "tur": "merhaba", "surum": 1, "belirtec": "<belirteç>" }
+{ "tur": "merhaba", "surum": 2, "belirtec": "<belirteç>" }
 ```
 
 Başarıda:
 
 ```json
-{ "tur": "hazir", "surum": 1, "program": "0.1.0", "koken": null }
+{ "tur": "hazir", "surum": 2, "program": "0.1.0", "koken": null }
 ```
 
 `koken` programın denetlediği sekmenin o anki kökenidir (`https://site.com`; sayfa yoksa ya da kökensizse `null`).
@@ -67,22 +71,25 @@ tekrarı (kullanılan nonce süresi boyunca hatırlanır).
 | 4400 `ileti_gecersiz` | İlk ileti `merhaba` değil ya da bir ileti bozuk |
 | 4401 `belirtec_gecersiz` | Belirteç geçersiz (hangi denetimin düştüğü söylenmez) |
 | 4408 `zaman_asimi` | 5 sn içinde geçerli `merhaba` gelmedi |
-| 4426 `surum` | Desteklenmeyen sözleşme sürümü |
+| 4426 `surum` | Desteklenmeyen sözleşme sürümü (2'den başkası) |
 
 ## 3. Komutlar
 
 ```json
-{ "tur": "komut", "no": 7, "komut": "ac", "argumanlar": { "adres": "https://ornek.com/" } }
+{ "tur": "komut", "no": 7, "komut": "ac", "argumanlar": { "adres": "https://ornek.com/" }, "karakter": "c1f0…" }
 ```
 
-`no` 1 ile 2^53−1 arasında bir tamsayıdır; istemci her komutta artırır. Yanıt:
+`no` 1 ile 2^53−1 arasında bir tamsayıdır; istemci her komutta artırır. `karakter` isteğe bağlıdır: eylemi yapan karakterin
+kimliği; son `karakterler` listesinde olmalıdır (yoksa `arguman`). Verilirse o karakterin imleci eylemden önce hedefe
+süzülür (bölüm 6). Yanıt:
 
 ```json
 { "tur": "sonuc", "no": 7, "tamam": true, "veri": { } }
 { "tur": "sonuc", "no": 7, "tamam": false, "kod": "ozel_adres" }
 ```
 
-Komutlar sırayla yürür: süren komut varken gelen komut `mesgul` alır; `durdur` süren komutu keser. Argüman sınırları
+Komutlar sırayla yürür: süren komut varken gelen komut `mesgul` alır; `durdur` süren komutu keser. Bekletmede (bölüm 5)
+`durdur` dışındaki her komut `duraklatildi` alır ve yürümez. Argüman sınırları
 Mimlet'in `tarayici_*` araç şemalarıyla aynıdır; uzunluklar JavaScript dizge uzunluğuyla (UTF-16 birimi) sayılır.
 
 | Komut | Argümanlar | `veri` |
@@ -129,11 +136,40 @@ kart numarası ya da TC kimlik numarası varsa `hassas_veri`. CAPTCHA'ya yazılm
 
 ### Hata kodları
 
-`arguman`, `komut_yok`, `mesgul`, `durduruldu`, `adres_gecersiz`, `ozel_adres`, `ad_cozulemedi`, `acilamadi`,
+`arguman`, `komut_yok`, `mesgul`, `durduruldu`, `duraklatildi`, `adres_gecersiz`, `ozel_adres`, `ad_cozulemedi`, `acilamadi`,
 `zaman_asimi`, `parola_alani`, `hassas_veri`, `captcha`, `hedef_yok`, `hedef_belirsiz`, `hedef_ortulu`, `tiklanmadi`,
 `odak_yok`, `koken_degisti`, `chrome_yok`, `chrome_acilamadi`, `chrome_kapandi`, `sayfa_hatasi`.
 
-## 4. Olaylar
+## 4. Karakterler ve görev (istemci → program)
+
+```json
+{ "tur": "karakterler", "dil": "tr",
+  "liste": [ { "id": "c1f0…", "ad": "Ember", "renk": "#ff7a1a", "lider": true },
+             { "id": "9a2b…", "ad": "Moss", "renk": "#2fa36b", "lider": false } ] }
+```
+
+Mimlet `hazir`'dan sonra ve kadro, lider, renk ya da dil değişince gönderir. Kurallar (biri tutmazsa sözleşme ihlali,
+bağlantı kapanır):
+
+| Alan | Kural |
+|---|---|
+| `dil` | `tr` ya da `en` (kapsülün dili; Mimlet'in dil ayarı) |
+| `liste` | En çok 32 öğe; kimlikler tekrar etmez; en çok bir `lider: true` |
+| `id` | Mimlet'in kimlik biçimi: `[A-Za-z0-9_-]{1,64}` |
+| `ad` | 1–40 karakter (UTF-16 birimi), yalnız boşluk değil; denetim karakteri, görünmez biçim karakteri (ör. yön çeviren), satır ve paragraf ayırıcı yok |
+| `renk` | `#rrggbb`, küçük harf onaltılık |
+
+Bağlantı kopunca program son listeyi unutur; yeni bağlantı listesini yeniden gönderir.
+
+```json
+{ "tur": "gorev", "hal": "calisiyor" }
+```
+
+`hal`: `bos` (görev yok), `calisiyor` (görev sürüyor: yeni istek ya da sürdürme), `durduruldu` (görev durduruldu ve
+sürdürülebilir). Mimlet `hazir`'dan sonra ve hal değişince gönderir; programın her `dugme` olayından sonra da o anki halini
+gönderir (yanıt).
+
+## 5. Olaylar (program → istemci) ve tek Başlat/Durdur
 
 ```json
 { "tur": "sayfa", "koken": "https://ornek.com" }
@@ -142,7 +178,54 @@ kart numarası ya da TC kimlik numarası varsa `hassas_veri`. CAPTCHA'ya yazılm
 Denetlenen sekmenin üst çerçevesinin kökeni değiştiğinde gönderilir (sekme kapanınca `null`). Mimlet dış etkili bir adımın
 iznini bu kökenle eşler.
 
-## 5. Kayıt
+```json
+{ "tur": "dugme", "dugme": "durdur" }
+```
+
+Kullanıcı Chrome'daki kapsülde `durdur` ya da `baslat`'a bastı. Yalnız gerçek kullanıcı tıklaması (ya da klavyeyle gerçek
+etkinleştirme) sayılır; sayfanın betiği bu olayı üretemez (bölüm 6).
+
+Durum makinesi:
+
+- **Durdur:** program Mimlet'i beklemeden süren komutu keser (`durduruldu`), **bekletmeye** geçer ve `dugme: durdur`
+  gönderir. Mimlet görevi durdurup `gorev` ile yanıtlayana dek gelen `hal=calisiyor` bekletmeyi kaldırmaz (iletiler
+  çaprazlaşmış olabilir). Bu yanıt gelmeden bağlantı koparsa program yeni bağlantıda `dugme: durdur`'u yeniden gönderir.
+- Mimlet'in kendi Durdur'u (`gorev hal=durduruldu`) da süren komutu keser ve bekletmeye geçirir.
+- Bekletmede `durdur` dışındaki her komut `duraklatildi` alır. Bekletme yalnız Mimlet `gorev hal=calisiyor` ya da
+  `hal=bos` gönderince kalkar.
+- **Başlat** yalnız `hal=durduruldu` iken, Durdur'un yanıtı beklenmiyorken ve komut sürmüyorken açıktır; basılınca program
+  yalnız `dugme: baslat` gönderir, bekletmeyi kendisi kaldırmaz. Mimlet sürdürürse `hal=calisiyor`, sürdüremezse `hal=bos`
+  gönderir. Bekletmede komut yürümediği için yapay zekâ Başlat'a basamaz.
+- Basma oranı sınırlıdır: iki basma arası en az 400 ms, 10 sn'de en çok 8 basma; fazlası yok sayılır. Devre dışı düğmeye
+  basma yok sayılır.
+- Durum Mimlet sayfasının yeniden bağlanmasında korunur; hesap değişince sıfırlanır.
+
+## 6. Katman: imleçler ve kapsül
+
+- Katman yalnız programın kendi sekmesinde, üst çerçevede, programın yalıtılmış dünyasında ve kapalı gölge kökte durur;
+  her yeni belgede yeniden kurulur. Sayfa düzenini değiştirmez (tek sabit konumlu öğe, fare olaylarını tutmaz); yalnız
+  kapsül tıklanır. Stiller CSSOM ile verilir (sayfanın CSP'si engellemez). Sayfa öğeyi silerse ya da özniteliklerini
+  değiştirirse geri konur; öğe üst katmandadır ve sayfa üst katmana bir şey çıkarınca yeniden üste alınır.
+- Her karakterin imleci: klasik ok, karakterin renginde dolgu, koyu kenar ve hafif gölge; altında ad hapı (arka plan
+  karakterin rengi; yazı beyaz ya da koyu, karşıtlığı yüksek olanı); liderde hapın solunda küçük altın taç. Ad yalnız
+  metin olarak yazılır.
+- `karakter`'li komutta imleç eylemden önce hedefe yaklaşık 350 ms'de süzülür: `tikla` hedefin merkezine (tıklamada
+  halka), `yaz` alana (hapta yazma noktaları; yazılan metin hiçbir zaman gösterilmez), `kaydir` görünür alanın sağ
+  ortasına, `ac` üst ortasına; `oku`'da imleç görünen içerikte yavaşça aşağı tarar. İki hap çakışırsa sonraki 18 px
+  kayar; 10 sn boşta kalan imleç yarı saydamlaşır; `prefers-reduced-motion` açıksa süzülme yoktur. İmleç işi hiçbir
+  zaman komutu düşürmez.
+- İmleçler fare olaylarını tutmaz: imleç tam hedefin üstündeyken de tıklama geçer. Program fare olaylarını CDP ile sayfanın
+  içine verir; kullanıcının (işletim sisteminin) fare imleci hareket etmez.
+- Kapsül altta ortadadır: "Mimlet", durum noktası ve metni (Çalışıyor / Durduruldu / Hazır; İngilizcede Running / Stopped
+  / Ready), Durdur ve Başlat düğmeleri; o halde geçersiz olan düğme devre dışıdır. Düğmeler klavyeyle odaklanır.
+- Kapsüle düşen fare ve klavye olayları sayfaya ulaşmaz. Programın kendi `tikla`'sı kapsüle düşmez: hedef kapsülün
+  altındaysa `hedef_ortulu`, kapsülün düğmeleri hedef olarak hiç bulunmaz.
+- Sayfa `<dialog>` ile modal bir iletişim kutusu açarsa tarayıcı kutunun dışındaki her şeyi etkisiz kılar: imleçler
+  görünür kalır ama kapsülün düğmelerine o sırada basılamaz (Mimlet'teki Durdur her zaman çalışır).
+- Mimlet bağlantısı kopunca imleçler ve kapsül kalkar.
+
+## 7. Kayıt
 
 Program sayfa içeriğini, ekran görüntüsünü, yazılan metni ve adresleri diske ve kayda yazmaz. Konsola yalnız olay türü,
-kapalı hata kodu ve kısa Türkçe/İngilizce durum satırı yazılır.
+kapalı hata kodu ve kısa Türkçe/İngilizce durum satırı yazılır. Karakterlerin adları, renkleri ve kimlikleri de kayda
+girmez (yalnız `gorev`, `dugme` gibi olay türleri ve kodları).

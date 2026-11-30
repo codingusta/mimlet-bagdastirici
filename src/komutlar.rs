@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Protokol v1 komutları: `ac`, `oku`, `yaz`, `tikla`, `kaydir` (`durdur` sunucudadır). Argümanlar mimlet-web'in
+//! Protokol komutları: `ac`, `oku`, `yaz`, `tikla`, `kaydir` (`durdur` sunucudadır). Argümanlar mimlet-web'in
 //! `tarayici_*` şemalarıyla aynı sınırlardadır (`apps/web/src/vekil/araclar.ts`); bilinmeyen alan kabul edilmez.
 //! Sonuçlar ve hata kodları kapalıdır; sayfa içeriği, adres ve yazılan metin kayda girmez.
+//!
+//! W-071: komut `karakter` taşıyorsa o karakterin imleci eylemden önce hedefe süzülür (`tikla` hedefin merkezine, `yaz`
+//! alana, `kaydir` sağ ortaya, `ac` üst ortaya; `oku` görünen içerikte aşağı tarar). İmleç işi hiçbir zaman komutu düşürmez
+//! (katman yoksa ya da hata verirse yok sayılır); süzülme beklemesi `durdur` ile kesilir.
 
 use crate::adres;
 use crate::chrome::{Sekme, Tarayici, TarayiciHata};
@@ -9,6 +13,7 @@ use crate::hassas;
 use crate::protokol::{AcArg, BosArg, KaydirArg, Kod, TiklaArg, YazArg, js_uzunlugu};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::time::Duration;
 use tokio::sync::watch;
 
 /// `oku` metninin en çok uzunluğu (Unicode karakteri).
@@ -81,19 +86,25 @@ fn betik_kodu(v: &Value) -> Result<(), Kod> {
     }
 }
 
-/// Bir komutu yürütür; `durdur` gelirse `durduruldu`.
-pub async fn yurut(t: &Tarayici, komut: &str, argumanlar: Value, iptal: &mut Iptal) -> Result<Value, Kod> {
+/// Bir komutu yürütür; `durdur` gelirse `durduruldu`. `karakter` son kadrodaki bir kimliktir (sunucu denetler) ya da yoktur.
+pub async fn yurut(
+    t: &Tarayici,
+    komut: &str,
+    argumanlar: Value,
+    karakter: Option<&str>,
+    iptal: &mut Iptal,
+) -> Result<Value, Kod> {
     match komut {
         "ac" => {
             let a: AcArg = arguman(argumanlar)?;
             if !kisa(&a.adres, adres::ADRES_EN_COK) {
                 return Err("arguman");
             }
-            ac(t, &a.adres, iptal).await
+            ac(t, &a.adres, karakter, iptal).await
         }
         "oku" => {
             let _: BosArg = arguman(argumanlar)?;
-            kesilebilir(oku(t), iptal).await
+            kesilebilir(oku(t, karakter), iptal).await
         }
         "yaz" => {
             let a: YazArg = arguman(argumanlar)?;
@@ -103,14 +114,14 @@ pub async fn yurut(t: &Tarayici, komut: &str, argumanlar: Value, iptal: &mut Ipt
             {
                 return Err("arguman");
             }
-            kesilebilir(yaz(t, &a.hedef, &a.metin, a.koken.as_deref()), iptal).await
+            kesilebilir(yaz(t, &a.hedef, &a.metin, a.koken.as_deref(), karakter), iptal).await
         }
         "tikla" => {
             let a: TiklaArg = arguman(argumanlar)?;
             if !kisa(&a.hedef, HEDEF_EN_COK) || !koken_gecerli(&a.koken) {
                 return Err("arguman");
             }
-            kesilebilir(tikla(t, &a.hedef, a.koken.as_deref()), iptal).await
+            kesilebilir(tikla(t, &a.hedef, a.koken.as_deref(), karakter), iptal).await
         }
         "kaydir" => {
             let a: KaydirArg = arguman(argumanlar)?;
@@ -118,7 +129,7 @@ pub async fn yurut(t: &Tarayici, komut: &str, argumanlar: Value, iptal: &mut Ipt
             if (a.yon != "asagi" && a.yon != "yukari") || !(1..=10).contains(&miktar) {
                 return Err("arguman");
             }
-            kesilebilir(kaydir(t, &a.yon, miktar), iptal).await
+            kesilebilir(kaydir(t, &a.yon, miktar, karakter), iptal).await
         }
         _ => Err("komut_yok"),
     }
@@ -154,12 +165,68 @@ async fn sayfa_bilgisi(
     Ok((adres, koken))
 }
 
-async fn ac(t: &Tarayici, hedef: &str, iptal: &mut Iptal) -> Result<Value, Kod> {
+/// İmleç süzülmesinin en uzun beklemesi.
+const SUZULME_EN_COK: Duration = Duration::from_millis(400);
+/// `yaz`'da hapta yazma noktalarının süresi (ms).
+const YAZMA_NOKTASI_MS: u64 = 900;
+
+/// Katmanın bir işlevini programın yalıtılmış dünyasında çağırır; katman yoksa `null`. Hata yok sayılır.
+async fn katman_cagir(
+    t: &Tarayici,
+    cdp: &crate::cdp::Cdp,
+    sekme: &Sekme,
+    baglam: Option<i64>,
+    cagri: &str,
+) -> Value {
+    let baglam = match baglam {
+        Some(b) => b,
+        None => match t.dunya(cdp, sekme).await {
+            Ok(b) => b,
+            Err(_) => return Value::Null,
+        },
+    };
+    let ifade = format!("(() => {{ const k = globalThis.__mimletKatman; return k ? k.{cagri} : null; }})()");
+    t.degerlendir(cdp, sekme, baglam, &ifade, false)
+        .await
+        .unwrap_or(Value::Null)
+}
+
+/// Karakterin imlecini hedefe süzer ve süzülme kadar bekler (karakter yoksa hiçbir şey yapmaz). `tur`: `tikla` ve `yaz`
+/// `xy`'ye, `ac` üst ortaya, `kaydir` sağ ortaya. `aninda`: süzülmeden (son düzeltme).
+#[allow(clippy::too_many_arguments)]
+async fn imlec_git(
+    t: &Tarayici,
+    cdp: &crate::cdp::Cdp,
+    sekme: &Sekme,
+    baglam: Option<i64>,
+    karakter: Option<&str>,
+    tur: &str,
+    xy: Option<(f64, f64)>,
+    aninda: bool,
+) {
+    let Some(id) = karakter else { return };
+    let (x, y) = xy.map_or((Value::Null, Value::Null), |(x, y)| (json!(x), json!(y)));
+    let cagri = format!("git({}, {}, {x}, {y}, {aninda})", json!(id), json!(tur));
+    let v = katman_cagir(t, cdp, sekme, baglam, &cagri).await;
+    if let (Some(fx), Some(fy)) = (v["fx"].as_f64(), v["fy"].as_f64()) {
+        t.katman_konum(id, fx, fy);
+    }
+    let sure = Duration::from_millis(v["sure"].as_u64().unwrap_or(0)).min(SUZULME_EN_COK);
+    if !sure.is_zero() {
+        tokio::time::sleep(sure).await;
+    }
+}
+
+async fn ac(t: &Tarayici, hedef: &str, karakter: Option<&str>, iptal: &mut Iptal) -> Result<Value, Kod> {
     let url = tokio::select! {
         r = adres::denetle(hedef, t_yerel(t)) => r.map_err(|r| r.kod())?,
         _ = iptal.bekle() => return Err("durduruldu"),
     };
     let (cdp, sekme) = kesilebilir_hazirla(t, iptal).await?;
+    tokio::select! {
+        _ = imlec_git(t, &cdp, &sekme, None, karakter, "ac", None, false) => {}
+        _ = iptal.bekle() => return Err("durduruldu"),
+    }
     t.git(&cdp, &sekme, url.as_str(), iptal).await?;
     let (adres, koken) = sayfa_bilgisi(t, &cdp, &sekme).await?;
     let bilgi = t
@@ -183,8 +250,15 @@ async fn kesilebilir_hazirla(
     }
 }
 
-async fn oku(t: &Tarayici) -> Result<Value, Kod> {
+async fn oku(t: &Tarayici, karakter: Option<&str>) -> Result<Value, Kod> {
     let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
+    if let Some(id) = karakter {
+        // İmleç görünen içerikte aşağı tarar (beklenmez; okuma hemen yapılır).
+        let v = katman_cagir(t, &cdp, &sekme, None, &format!("tara({})", json!(id))).await;
+        if let (Some(fx), Some(fy)) = (v["fx"].as_f64(), v["fy"].as_f64()) {
+            t.katman_konum(id, fx, fy);
+        }
+    }
     let (adres, koken) = sayfa_bilgisi(t, &cdp, &sekme).await?;
     let v = t
         .js(
@@ -206,7 +280,13 @@ async fn oku(t: &Tarayici) -> Result<Value, Kod> {
     Ok(json!({ "adres": adres, "koken": koken, "baslik": baslik, "metin": metin, "kesildi": kesildi }))
 }
 
-async fn yaz(t: &Tarayici, hedef: &str, metin: &str, koken: Option<&str>) -> Result<Value, Kod> {
+async fn yaz(
+    t: &Tarayici,
+    hedef: &str,
+    metin: &str,
+    koken: Option<&str>,
+    karakter: Option<&str>,
+) -> Result<Value, Kod> {
     // Kart numarası, TC kimlik numarası ve hassas alan tanımı Chrome'a hiç gitmeden reddedilir.
     if hassas::hassas_alan(hedef) {
         return Err("parola_alani");
@@ -215,6 +295,40 @@ async fn yaz(t: &Tarayici, hedef: &str, metin: &str, koken: Option<&str>) -> Res
         return Err("hassas_veri");
     }
     let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
+    if let Some(id) = karakter {
+        // Önce alan bulunur ve denetlenir (metin bu adıma gitmez); imleç alana süzülür, hapta yazma noktaları çıkar. Yazma
+        // ayrı ve bütün denetimleri yeniden yapan tek eşzamanlı betiktedir.
+        let v = t
+            .js(
+                &cdp,
+                &sekme,
+                &ifade(
+                    YAZ_JS,
+                    &[
+                        json!(hedef),
+                        json!(""),
+                        json!(hassas::HASSAS_SOZCUK),
+                        json!(hassas::HASSAS_OBEK),
+                        json!(koken),
+                        json!("konum"),
+                    ],
+                ),
+            )
+            .await
+            .map_err(hata)?;
+        betik_kodu(&v)?;
+        if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
+            imlec_git(t, &cdp, &sekme, None, karakter, "yaz", Some((x, y)), false).await;
+        }
+        let _ = katman_cagir(
+            t,
+            &cdp,
+            &sekme,
+            None,
+            &format!("yaziyor({}, {YAZMA_NOKTASI_MS})", json!(id)),
+        )
+        .await;
+    }
     let v = t
         .js(
             &cdp,
@@ -227,6 +341,7 @@ async fn yaz(t: &Tarayici, hedef: &str, metin: &str, koken: Option<&str>) -> Res
                     json!(hassas::HASSAS_SOZCUK),
                     json!(hassas::HASSAS_OBEK),
                     json!(koken),
+                    json!("yaz"),
                 ],
             ),
         )
@@ -239,16 +354,32 @@ async fn yaz(t: &Tarayici, hedef: &str, metin: &str, koken: Option<&str>) -> Res
 /// Tıklama: hedef bulunur, denetlenir ve aynı yalıtılmış dünyada bir bekçi kurulur; bekçi (pencerenin yakalama aşamasında)
 /// hedefin kendisine ya da içine düşmeyen gerçek fare olaylarını durdurur ve sonucu bir sözle bildirir. Fare olayları CDP ile
 /// gönderilir (ayrı `mouseMoved` yok); sonuç bekçiden gelir (güvenlik denetimi G1-2: denetim ile tıklama arasında sayfanın
-/// hedefi değiştirmesi tıklamayı başka öğeye düşüremez).
-async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>) -> Result<Value, Kod> {
+/// hedefi değiştirmesi tıklamayı başka öğeye düşüremez). CDP fare olayları sayfanın içine verilir; işletim sisteminin fare
+/// imleci hiç hareket etmez (T-2). Karakter verilmişse önce hedef bulunup imleç merkezine süzülür; denetim ve tıklama
+/// süzülmeden sonra, aynı adımda yapılır (süzülme sırasında kayan sayfada eski noktaya tıklanmaz).
+async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>, karakter: Option<&str>) -> Result<Value, Kod> {
     let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
+    if karakter.is_some() {
+        let v = t
+            .js(
+                &cdp,
+                &sekme,
+                &ifade(TIKLA_JS, &[json!(hedef), json!(koken), json!("konum")]),
+            )
+            .await
+            .map_err(hata)?;
+        betik_kodu(&v)?;
+        if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
+            imlec_git(t, &cdp, &sekme, None, karakter, "tikla", Some((x, y)), false).await;
+        }
+    }
     let baglam = t.dunya(&cdp, &sekme).await.map_err(hata)?;
     let v = t
         .degerlendir(
             &cdp,
             &sekme,
             baglam,
-            &ifade(TIKLA_JS, &[json!(hedef), json!(koken)]),
+            &ifade(TIKLA_JS, &[json!(hedef), json!(koken), json!("tikla")]),
             false,
         )
         .await
@@ -257,6 +388,18 @@ async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>) -> Result<Value, 
     let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) else {
         return Err("sayfa_hatasi");
     };
+    // Süzülmeden sonra hedef kaydıysa imleç tıklamanın noktasına hemen düzelir.
+    imlec_git(
+        t,
+        &cdp,
+        &sekme,
+        Some(baglam),
+        karakter,
+        "tikla",
+        Some((x, y)),
+        true,
+    )
+    .await;
     let sid = Some(sekme.oturum.as_str());
     let bekci = t.degerlendir(&cdp, &sekme, baglam, "globalThis.__mimletTikla", true);
     let fare = async {
@@ -269,6 +412,9 @@ async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>) -> Result<Value, 
             .await
             .map_err(|h| hata(h.into()))?;
         }
+        if let Some(id) = karakter {
+            let _ = katman_cagir(t, &cdp, &sekme, Some(baglam), &format!("halka({})", json!(id))).await;
+        }
         Ok::<(), Kod>(())
     };
     let (sonuc, gonderim) = tokio::join!(bekci, fare);
@@ -277,8 +423,9 @@ async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>) -> Result<Value, 
     Ok(json!({}))
 }
 
-async fn kaydir(t: &Tarayici, yon: &str, miktar: u32) -> Result<Value, Kod> {
+async fn kaydir(t: &Tarayici, yon: &str, miktar: u32, karakter: Option<&str>) -> Result<Value, Kod> {
     let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
+    imlec_git(t, &cdp, &sekme, None, karakter, "kaydir", None, false).await;
     let v = t
         .js(&cdp, &sekme, &ifade(KAYDIR_JS, &[json!(yon), json!(miktar)]))
         .await

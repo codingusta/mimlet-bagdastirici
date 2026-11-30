@@ -2,7 +2,9 @@
 // `yaz {hedef, metin}`: hedef alanı bulur; alan parola, tek kullanımlık kod, güvenlik kodu, kart ya da kimlik numarası
 // alanıysa HİÇBİR karakter yazmaz (`parola_alani`, ADR 0010 T-7). Yazmadan hemen önce odaktaki öğe yeniden denetlenir;
 // denetim ve yazma aynı eşzamanlı çalışmadadır (arada sayfanın kodu çalışamaz). Alanın içeriği metinle değiştirilir.
-(function (M, hedef, metin, sozcukler, obekler, koken) {
+// `kip`: `konum` yalnız alanı bulur, denetler ve kaydırır; noktasını döner (imleç oraya süzülür, W-071; metin verilmez);
+// `yaz` yazar (bütün denetimler yeniden yapılır).
+(function (M, hedef, metin, sozcukler, obekler, koken, kip) {
   'use strict';
   // İzin verilen köken verildiyse sayfa hâlâ o kökende olmalı (aynı eşzamanlı çalışmada, yazmadan önce).
   if (koken !== null && location.origin !== koken) return { kod: 'koken_degisti' };
@@ -46,6 +48,11 @@
   const el = r.el;
   if (M.captcha(el)) return { kod: 'captcha' };
   if (hassasAlan(el)) return { kod: 'parola_alani' };
+  if (kip === 'konum') {
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    const k = el.getBoundingClientRect();
+    return { kod: null, x: k.left + Math.min(24, k.width / 2), y: k.top + k.height / 2 };
+  }
   el.focus({ preventScroll: false });
   // Odak olayları sayfanın kodunu çalıştırır: öğe değişmiş ya da parola alanına dönmüş olabilir.
   const odak = document.activeElement;

@@ -10,10 +10,16 @@
 //! - Sayfa betikleri yalıtılmış dünyada (`Page.createIsolatedWorld`) çalışır: sayfanın JavaScript'i sonucu değiştiremez.
 //! - Denetlenen sekmedeki her belge isteği (yönlendirmeler ve çerçeveler dahil) `Fetch` ile durdurulup `adres.rs`
 //!   kuralıyla denetlenir; Chrome'un gerçekten bağlandığı adres (`remoteIPAddress`) de denetlenir.
+//! - W-071: sekmeye karakterlerin imleçleri ve kapsül katmanı (`katman.rs`, `js/katman.js`) her yeni belgede aynı yalıtılmış
+//!   dünyada kurulur (`Page.addScriptToEvaluateOnNewDocument`). Kapsülün düğmesi programa yalnız o dünyaya açılan bağlamayla
+//!   (`Runtime.addBinding` + `executionContextName`) bildirilir; bağlamanın adı her sekmede rastgeledir.
 
 use crate::adres;
 use crate::cdp::{Cdp, CdpHata, Olay};
+use crate::kapsul::Gorunum;
+use crate::katman::{self, KatmanDurumu};
 use crate::kayit;
+use crate::protokol::{Dil, KarakterOgesi};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,8 +32,8 @@ use tokio::sync::{Mutex, broadcast, watch};
 const ACILIS_SURESI: Duration = Duration::from_secs(30);
 /// Bir sayfanın yüklenmesinin en uzun süresi.
 pub const YUKLEME_SURESI: Duration = Duration::from_secs(30);
-/// Yalıtılmış dünyanın adı.
-const DUNYA_ADI: &str = "mimlet-bagdastirici";
+/// Yalıtılmış dünyanın adı (komut betikleri ve katman aynı dünyadadır).
+pub const DUNYA_ADI: &str = "mimlet-bagdastirici";
 
 /// Chrome ayarları.
 #[derive(Debug, Clone)]
@@ -82,6 +88,13 @@ pub struct Sekme {
     gecerli: Arc<AtomicBool>,
 }
 
+/// Kapsülden gelen düğme (yalnız gerçek kullanıcı tıklaması; yalıtılmış dünyadaki bağlamadan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dugme {
+    Durdur,
+    Baslat,
+}
+
 impl Sekme {
     pub fn gecerli(&self) -> bool {
         self.gecerli.load(Ordering::SeqCst)
@@ -105,6 +118,11 @@ pub struct Tarayici {
     engel: Arc<std::sync::Mutex<Option<&'static str>>>,
     /// Son eşleşen Mimlet hesabının kısa özeti (belirteçten): her hesabın Chrome profili ayrıdır (güvenlik denetimi G2-1).
     hesap: std::sync::Mutex<Option<String>>,
+    /// Katmanın durumu (W-071) ve her değişiklikte artan sürümü (sekme bekçisi katmana yeni durumu verir).
+    katman: Arc<std::sync::Mutex<KatmanDurumu>>,
+    katman_surumu: watch::Sender<u64>,
+    /// Kapsülün düğmeleri (sunucu dinler).
+    dugme: broadcast::Sender<Dugme>,
 }
 
 /// Chrome'un standart kurulum yolları.
@@ -179,29 +197,107 @@ fn uzak_ip(metin: &str) -> Option<std::net::IpAddr> {
 impl Tarayici {
     pub fn yeni(ayar: ChromeAyari) -> Arc<Self> {
         let (koken, _) = watch::channel(None);
+        let (katman_surumu, _) = watch::channel(0);
+        let (dugme, _) = broadcast::channel(16);
         Arc::new(Self {
             ayar,
             acik: Mutex::new(None),
             koken,
             engel: Arc::new(std::sync::Mutex::new(None)),
             hesap: std::sync::Mutex::new(None),
+            katman: Arc::new(std::sync::Mutex::new(KatmanDurumu::default())),
+            katman_surumu,
+            dugme,
         })
     }
 
     /// El sıkışmada doğrulanan hesap. Hesap değişince önceki hesabın Chrome'u kapatılır; sonraki komut o hesabın kendi
-    /// profiliyle (`<profil>\<hesap>`) açılır: bir hesabın çerezleri, oturumları ve açık sayfası öteki hesaba geçmez.
-    pub async fn hesabi_ayarla(&self, hesap: &str) {
+    /// profiliyle (`<profil>\<hesap>`) açılır: bir hesabın çerezleri, oturumları ve açık sayfası öteki hesaba geçmez. Hesap
+    /// değiştiyse `true`.
+    pub async fn hesabi_ayarla(&self, hesap: &str) -> bool {
         let onceki = self.hesap.lock().ok().and_then(|h| h.clone());
         if onceki.as_deref() == Some(hesap) {
-            return;
+            return false;
         }
-        if onceki.is_some() {
+        let degisti = onceki.is_some();
+        if degisti {
             self.kapat().await;
             self.koken.send_replace(None);
+            if let Ok(mut k) = self.katman.lock() {
+                k.konumlar.clear();
+            }
             kayit::olay("hesap", "degisti");
         }
         if let Ok(mut h) = self.hesap.lock() {
             *h = Some(hesap.to_string());
+        }
+        degisti
+    }
+
+    /// Kapsülün düğmelerini dinler.
+    pub fn dugme_izle(&self) -> broadcast::Receiver<Dugme> {
+        self.dugme.subscribe()
+    }
+
+    /// Katmanın durumunu değiştirir; değiştiyse sürüm artar ve açık sekmedeki katman yeni durumu alır.
+    fn katman_degistir(&self, f: impl FnOnce(&mut KatmanDurumu) -> bool) {
+        let surum = match self.katman.lock() {
+            Ok(mut k) => {
+                if !f(&mut k) {
+                    return;
+                }
+                k.surum += 1;
+                k.surum
+            }
+            Err(_) => return,
+        };
+        self.katman_surumu.send_replace(surum);
+    }
+
+    /// Mimlet bağlandı ya da koptu. Kopunca imleçler ve kapsül kalkar; kadro düşer (yeni bağlantı kendi kadrosunu gönderir).
+    pub fn katman_bagli(&self, bagli: bool) {
+        self.katman_degistir(|k| {
+            if !bagli {
+                k.karakterler.clear();
+            }
+            let degisti = k.bagli != bagli || !bagli;
+            k.bagli = bagli;
+            degisti
+        });
+    }
+
+    /// Mimlet'in `karakterler` iletisi (denetlenmiş).
+    pub fn katman_kadro(&self, dil: Dil, liste: Vec<KarakterOgesi>) {
+        self.katman_degistir(|k| {
+            k.kadro(dil, liste);
+            true
+        });
+    }
+
+    /// Kapsülün görünümü (durum makinesinden).
+    pub fn katman_gorunum(&self, g: Gorunum) {
+        self.katman_degistir(|k| {
+            let degisti = k.gorunum != g;
+            k.gorunum = g;
+            degisti
+        });
+    }
+
+    /// Karakter son kadroda mı.
+    pub fn karakter_var(&self, id: &str) -> bool {
+        self.katman.lock().is_ok_and(|k| k.karakter_var(id))
+    }
+
+    /// İmlecin son konumu (görünür alanın oranı): yeni belgede imleç orada başlar. Sürüm artmaz (imleç zaten oradadır).
+    pub fn katman_konum(&self, id: &str, fx: f64, fy: f64) {
+        if !(fx.is_finite() && fy.is_finite()) {
+            return;
+        }
+        if let Ok(mut k) = self.katman.lock()
+            && k.karakter_var(id)
+        {
+            k.konumlar
+                .insert(id.to_string(), (fx.clamp(0.0, 1.0), fy.clamp(0.0, 1.0)));
         }
     }
 
@@ -357,18 +453,41 @@ impl Tarayici {
             oturum,
             gecerli: Arc::new(AtomicBool::new(true)),
         };
+        let baglama = baglama_adi();
         // Olaylar komutlar etkinleşmeden önce dinlenir (ilk belge isteği kaçmasın).
         let olaylar = cdp.olaylar();
         tokio::spawn(sekme_bekcisi(
             cdp.clone(),
             sekme.clone(),
             olaylar,
-            self.koken.clone(),
-            self.engel.clone(),
-            self.ayar.yerel_sayfa,
+            Bekci {
+                koken: self.koken.clone(),
+                engel: self.engel.clone(),
+                yerel_sayfa: self.ayar.yerel_sayfa,
+                baglama: baglama.clone(),
+                katman: self.katman.clone(),
+                katman_surumu: self.katman_surumu.subscribe(),
+                dugme: self.dugme.clone(),
+            },
         ));
         let sid = Some(sekme.oturum.as_str());
         cdp.cagir("Page.enable", json!({}), sid).await?;
+        // W-071: katman. Bağlama yalnız programın yalıtılmış dünyasına açılır (sayfanın ana dünyası göremez); `Runtime.enable`
+        // bağlamanın kurulması için gerekir (gürültülü `Runtime` olayları `cdp.rs`'te atılır). Katman her yeni belgede, mevcut
+        // belgede de hemen kurulur.
+        cdp.cagir("Runtime.enable", json!({}), sid).await?;
+        cdp.cagir(
+            "Runtime.addBinding",
+            json!({ "name": baglama, "executionContextName": DUNYA_ADI }),
+            sid,
+        )
+        .await?;
+        cdp.cagir(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": katman::betik(&baglama), "worldName": DUNYA_ADI, "runImmediately": true }),
+            sid,
+        )
+        .await?;
         cdp.cagir("Network.enable", json!({}), sid).await?;
         cdp.cagir(
             "Fetch.enable",
@@ -398,22 +517,10 @@ impl Tarayici {
         self.degerlendir(cdp, sekme, baglam, ifade, false).await
     }
 
-    /// Üst çerçevede yeni bir yalıtılmış dünya açar; yürütme bağlamının kimliğini döner (aynı dünyada birden çok ifade için).
+    /// Üst çerçevedeki programın yalıtılmış dünyasının yürütme bağlamı (aynı dünyada birden çok ifade için). Aynı adlı dünya
+    /// belge başına birdir: katman ve komut betikleri onu paylaşır.
     pub async fn dunya(&self, cdp: &Cdp, sekme: &Sekme) -> Result<i64, TarayiciHata> {
-        let sid = Some(sekme.oturum.as_str());
-        let agac = cdp.cagir("Page.getFrameTree", json!({}), sid).await?;
-        let cerceve = agac["frameTree"]["frame"]["id"]
-            .as_str()
-            .ok_or(TarayiciHata::Js)?
-            .to_string();
-        let dunya = cdp
-            .cagir(
-                "Page.createIsolatedWorld",
-                json!({ "frameId": cerceve, "worldName": DUNYA_ADI, "grantUniveralAccess": false }),
-                sid,
-            )
-            .await?;
-        dunya["executionContextId"].as_i64().ok_or(TarayiciHata::Js)
+        dunya_baglami(cdp, &sekme.oturum).await
     }
 
     /// Verilen yalıtılmış dünyada bir ifadeyi çalıştırır; `soz` doğruysa dönen sözün çözülmesini bekler.
@@ -541,6 +648,65 @@ impl Tarayici {
     }
 }
 
+/// Üst çerçevedeki programın yalıtılmış dünyasının yürütme bağlamı.
+async fn dunya_baglami(cdp: &Cdp, sid: &str) -> Result<i64, TarayiciHata> {
+    let sid = Some(sid);
+    let agac = cdp.cagir("Page.getFrameTree", json!({}), sid).await?;
+    let cerceve = agac["frameTree"]["frame"]["id"]
+        .as_str()
+        .ok_or(TarayiciHata::Js)?
+        .to_string();
+    let dunya = cdp
+        .cagir(
+            "Page.createIsolatedWorld",
+            json!({ "frameId": cerceve, "worldName": DUNYA_ADI, "grantUniveralAccess": false }),
+            sid,
+        )
+        .await?;
+    dunya["executionContextId"].as_i64().ok_or(TarayiciHata::Js)
+}
+
+/// Her sekmede rastgele bağlama adı (sır değildir; derinlemesine savunma: adı bilmeyen kod onu çağıramaz).
+fn baglama_adi() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static SAYAC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(SAYAC.fetch_add(1, Ordering::SeqCst));
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    format!("__mimletDugme_{:016x}", h.finish())
+}
+
+/// Katmana durumu verir: `baglam` verilmezse üst çerçevedeki dünyaya. Hata yok sayılır (katman kendiliğinden bir şey yapmaz).
+async fn katman_it(
+    cdp: Arc<Cdp>,
+    sid: String,
+    baglam: Option<i64>,
+    durum: Arc<std::sync::Mutex<KatmanDurumu>>,
+) {
+    let baglam = match baglam {
+        Some(b) => b,
+        None => match dunya_baglami(&cdp, &sid).await {
+            Ok(b) => b,
+            Err(_) => return,
+        },
+    };
+    let Ok(ifade) = durum.lock().map(|d| katman::durum_ifadesi(&d)) else {
+        return;
+    };
+    let _ = cdp
+        .cagir(
+            "Runtime.evaluate",
+            json!({ "expression": ifade, "contextId": baglam, "returnByValue": true, "silent": true }),
+            Some(&sid),
+        )
+        .await;
+}
+
 /// Tarayıcı düzeyinde ayarlar: hedef olayları (sekmenin kapanışı, açılır pencereler) ve indirme yasağı (ADR 0010 madde 6:
 /// dosya indirmek dış etkili bir adımdır; program hiçbir dosya indirmez, güvenlik denetimi G1-4).
 async fn tarayici_ayarla(cdp: &Cdp) -> Result<(), TarayiciHata> {
@@ -551,24 +717,47 @@ async fn tarayici_ayarla(cdp: &Cdp) -> Result<(), TarayiciHata> {
     Ok(())
 }
 
-/// Sekmenin olaylarını izler: belge isteklerini denetler, bağlanılan adresi denetler, kökeni bildirir, sekmenin
-/// kapanışını işaretler.
-async fn sekme_bekcisi(
-    cdp: Arc<Cdp>,
-    sekme: Sekme,
-    mut olaylar: broadcast::Receiver<Olay>,
+/// Sekme bekçisinin paylaşılan durumu.
+struct Bekci {
     koken: watch::Sender<Option<String>>,
     engel: Arc<std::sync::Mutex<Option<&'static str>>>,
     yerel_sayfa: bool,
-) {
+    baglama: String,
+    katman: Arc<std::sync::Mutex<KatmanDurumu>>,
+    katman_surumu: watch::Receiver<u64>,
+    dugme: broadcast::Sender<Dugme>,
+}
+
+/// Sekmenin olaylarını izler: belge isteklerini denetler, bağlanılan adresi denetler, kökeni bildirir, sekmenin
+/// kapanışını işaretler; katmanın bağlamasını dinler ve katmana yeni durumu verir (W-071).
+async fn sekme_bekcisi(cdp: Arc<Cdp>, sekme: Sekme, mut olaylar: broadcast::Receiver<Olay>, b: Bekci) {
+    let Bekci {
+        koken,
+        engel,
+        yerel_sayfa,
+        baglama,
+        katman,
+        mut katman_surumu,
+        dugme,
+    } = b;
     let sid = sekme.oturum.clone();
     let engelle = |kod: &'static str| {
         if let Ok(mut e) = engel.lock() {
             *e = Some(kod);
         }
     };
+    katman_surumu.mark_unchanged();
     loop {
-        let olay = match olaylar.recv().await {
+        let alinan = tokio::select! {
+            biased;
+            r = olaylar.recv() => r,
+            Ok(()) = katman_surumu.changed() => {
+                katman_surumu.mark_unchanged();
+                tokio::spawn(katman_it(cdp.clone(), sid.clone(), None, katman.clone()));
+                continue;
+            }
+        };
+        let olay = match alinan {
             Ok(o) => o,
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 // Olay kaçtı: bir belge isteğinin ya da bağlanılan adresin denetimi atlanmış olabilir. Kapalı başarısız: sayfa
@@ -589,6 +778,25 @@ async fn sekme_bekcisi(
         };
         match olay.method.as_str() {
             "Mimlet.kapandi" => break,
+            // Katmanın bağlaması: yalnız bu sekmenin oturumundan ve bu sekmenin bağlama adıyla; yük kapalı listededir.
+            "Runtime.bindingCalled"
+                if olay.oturum.as_deref() == Some(sid.as_str())
+                    && olay.params["name"] == baglama.as_str() =>
+            {
+                match olay.params["payload"].as_str() {
+                    Some("hazir") => {
+                        let baglam = olay.params["executionContextId"].as_i64();
+                        tokio::spawn(katman_it(cdp.clone(), sid.clone(), baglam, katman.clone()));
+                    }
+                    Some("durdur") => {
+                        let _ = dugme.send(Dugme::Durdur);
+                    }
+                    Some("baslat") => {
+                        let _ = dugme.send(Dugme::Baslat);
+                    }
+                    _ => kayit::olay("katman", "bilinmeyen_bildirim"),
+                }
+            }
             "Target.detachedFromTarget" if olay.params["sessionId"] == sid.as_str() => break,
             "Target.targetDestroyed" if olay.params["targetId"] == sekme.hedef.as_str() => break,
             // Sekmemizin açtığı açılır pencere programın denetiminin dışındadır: hemen kapatılır (güvenlik denetimi G1-7).

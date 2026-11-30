@@ -8,6 +8,8 @@ pub mod belirtec;
 pub mod cdp;
 pub mod chrome;
 pub mod hassas;
+pub mod kapsul;
+pub mod katman;
 pub mod kayit;
 pub mod koken;
 pub mod komutlar;

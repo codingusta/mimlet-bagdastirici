@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Mimlet'in bağlandığı WebSocket sunucusu (ADR 0010 madde 2; protokol v1).
+//! Mimlet'in bağlandığı WebSocket sunucusu (ADR 0010 madde 2 ve 5; protokol v2).
 //!
 //! - Yalnız `127.0.0.1`'de dinler. Yükseltmeden önce: yol `/`, `Host` bu programın adresi, `Origin` izin listesinde
 //!   birebir; değilse HTTP 403 (yol yanlışsa 404) ve bağlantı kurulmaz (T-4). Aynı anda tek Mimlet bağlantısı (409).
 //! - Gelen ileti en çok `ILETI_EN_COK` bayttır. İlk ileti 5 sn içinde geçerli belirteçli `merhaba` olmalıdır.
 //! - Komutlar sırayla yürür; süren komut varken gelen komut `mesgul` alır, `durdur` süren komutu keser.
+//! - W-071: `karakterler` kadroyu ve dili katmana verir; `gorev` ve kapsülün düğmeleri `kapsul.rs` durum makinesinden
+//!   geçer. Bekletmede her komut `duraklatildi` alır. Mimlet koparsa katman kalkar.
 
 use crate::belirtec::Dogrulayici;
-use crate::chrome::Tarayici;
+use crate::chrome::{Dugme, Tarayici};
+use crate::kapsul::{Kapsul, Karar};
 use crate::kayit;
 use crate::koken;
 use crate::komutlar::{self, Iptal};
 use crate::protokol::{
-    BosArg, EL_SIKISMA_MS, Giden, ILETI_EN_COK, KomutIletisi, Merhaba, NO_EN_COK, SURUM, kapanis,
+    BosArg, EL_SIKISMA_MS, Giden, GorevHali, GorevIletisi, ILETI_EN_COK, KarakterlerIletisi, KomutIletisi,
+    Merhaba, NO_EN_COK, SURUM, kadro_coz, kapanis,
 };
 use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Semaphore, mpsc, oneshot, watch};
@@ -38,6 +44,8 @@ pub struct Paylasilan {
     pub dogrulayici: Mutex<Dogrulayici>,
     pub tarayici: Arc<Tarayici>,
     mesgul: Arc<AtomicBool>,
+    /// Kapsülün durum makinesi (bağlantılar arasında korunur; hesap değişince sıfırlanır).
+    kapsul: std::sync::Mutex<Kapsul>,
 }
 
 impl Paylasilan {
@@ -53,7 +61,16 @@ impl Paylasilan {
             dogrulayici: Mutex::new(dogrulayici),
             tarayici,
             mesgul: Arc::new(AtomicBool::new(false)),
+            kapsul: std::sync::Mutex::new(Kapsul::yeni()),
         })
+    }
+
+    /// Kapsülün durumunu değiştirir ve görünümü katmana verir.
+    fn kapsul<R>(&self, f: impl FnOnce(&mut Kapsul) -> R) -> Option<R> {
+        let mut k = self.kapsul.lock().ok()?;
+        let r = f(&mut k);
+        self.tarayici.katman_gorunum(k.gorunum());
+        Some(r)
     }
 }
 
@@ -233,7 +250,9 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
     let Some(hesap) = el_sikis(&mut ws, &origin, &p).await else {
         return;
     };
-    p.tarayici.hesabi_ayarla(&hesap).await;
+    if p.tarayici.hesabi_ayarla(&hesap).await {
+        p.kapsul(Kapsul::sifirla);
+    }
     let hazir = Giden::Hazir {
         surum: SURUM,
         program: crate::SURUM,
@@ -243,6 +262,8 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
         return;
     }
     kayit::durum("Mimlet bağlandı.", "Mimlet connected.");
+    let mut dugme_rx = p.tarayici.dugme_izle();
+    p.tarayici.katman_bagli(true);
     let (mut yazici, mut okuyucu) = ws.split();
     let (giden_tx, mut giden_rx) = mpsc::unbounded_channel::<Giden>();
     let yazma = tokio::spawn(async move {
@@ -257,6 +278,10 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
     koken_rx.mark_unchanged();
     let (bitti_tx, mut bitti_rx) = mpsc::unbounded_channel::<u64>();
     let mut suren: Option<Suren> = None;
+    // Kullanıcının Durdur'u önceki bağlantıda Mimlet'e ulaşmamış olabilir: yeniden gönderilir (Mimlet `gorev` ile yanıtlar).
+    if p.kapsul(|k| k.durdur_yinelenmeli()).unwrap_or(false) {
+        let _ = giden_tx.send(Giden::Dugme { dugme: "durdur" });
+    }
     loop {
         tokio::select! {
             biased;
@@ -265,13 +290,74 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
                     suren = None;
                 }
             }
+            Ok(d) = dugme_rx.recv() => {
+                let simdi = Instant::now();
+                let komut_suruyor = suren.is_some();
+                let karar = match d {
+                    Dugme::Durdur => p.kapsul(|k| k.durdur_basildi(simdi, komut_suruyor)),
+                    Dugme::Baslat => p.kapsul(|k| k.baslat_basildi(simdi, komut_suruyor)),
+                };
+                match karar {
+                    Some(Karar::Gonder(ad)) => {
+                        // Durdur Mimlet'i beklemeden süren komutu keser (`durduruldu`); bekletme kapsülde başladı.
+                        if ad == "durdur"
+                            && let Some(s) = suren.as_ref()
+                        {
+                            let _ = s.iptal.send(true);
+                        }
+                        kayit::olay("dugme", ad);
+                        let _ = giden_tx.send(Giden::Dugme { dugme: ad });
+                    }
+                    Some(Karar::Yoksay(neden)) => kayit::olay("dugme_yok_sayildi", neden),
+                    None => {}
+                }
+            }
             ileti = okuyucu.next() => {
                 let metin = match ileti {
                     Some(Ok(Message::Text(m))) => m,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     _ => break,
                 };
-                let Ok(k) = serde_json::from_str::<KomutIletisi>(metin.as_str()) else {
+                let Ok(v) = serde_json::from_str::<Value>(metin.as_str()) else {
+                    kayit::olay("ileti", "ileti_gecersiz");
+                    break;
+                };
+                match v.get("tur").and_then(Value::as_str) {
+                    Some("komut") => {}
+                    Some("karakterler") => {
+                        let Some((dil, liste)) =
+                            serde_json::from_value::<KarakterlerIletisi>(v).ok().and_then(kadro_coz)
+                        else {
+                            kayit::olay("karakterler", "ileti_gecersiz");
+                            break;
+                        };
+                        p.tarayici.katman_kadro(dil, liste);
+                        continue;
+                    }
+                    Some("gorev") => {
+                        let hal = serde_json::from_value::<GorevIletisi>(v)
+                            .ok()
+                            .filter(|g| g.tur == "gorev")
+                            .and_then(|g| GorevHali::coz(&g.hal));
+                        let Some(hal) = hal else {
+                            kayit::olay("gorev", "ileti_gecersiz");
+                            break;
+                        };
+                        kayit::olay("gorev", hal.kod());
+                        // Mimlet'in Durdur'u da süren komutu keser ve bekletmeye geçirir.
+                        if p.kapsul(|k| k.gorev(hal)).unwrap_or(false)
+                            && let Some(s) = suren.as_ref()
+                        {
+                            let _ = s.iptal.send(true);
+                        }
+                        continue;
+                    }
+                    _ => {
+                        kayit::olay("ileti", "ileti_gecersiz");
+                        break;
+                    }
+                }
+                let Ok(k) = serde_json::from_value::<KomutIletisi>(v) else {
                     kayit::olay("komut", "ileti_gecersiz");
                     break;
                 };
@@ -290,15 +376,26 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
                     let _ = giden_tx.send(g);
                     continue;
                 }
+                // Kullanıcı Durdur'a bastı: Mimlet görevi sürdürene (Başlat ya da yeni istek) dek hiçbir komut yürümez.
+                if p.kapsul(|kp| kp.bekletmede()).unwrap_or(true) {
+                    kayit::olay("komut", "duraklatildi");
+                    let _ = giden_tx.send(Giden::hata(k.no, "duraklatildi"));
+                    continue;
+                }
                 if suren.is_some() {
                     let _ = giden_tx.send(Giden::hata(k.no, "mesgul"));
+                    continue;
+                }
+                if k.karakter.as_deref().is_some_and(|id| !p.tarayici.karakter_var(id)) {
+                    let _ = giden_tx.send(Giden::hata(k.no, "arguman"));
                     continue;
                 }
                 let (iptal_tx, mut iptal) = Iptal::yeni();
                 suren = Some(Suren { no: k.no, iptal: iptal_tx });
                 let (tarayici, tx, bitti) = (p.tarayici.clone(), giden_tx.clone(), bitti_tx.clone());
                 tokio::spawn(async move {
-                    let g = match komutlar::yurut(&tarayici, &k.komut, k.argumanlar, &mut iptal).await {
+                    let karakter = k.karakter.as_deref();
+                    let g = match komutlar::yurut(&tarayici, &k.komut, k.argumanlar, karakter, &mut iptal).await {
                         Ok(veri) => Giden::tamam(k.no, veri),
                         Err(kod) => {
                             kayit::olay("komut_hatasi", kod);
@@ -319,6 +416,8 @@ async fn oturum(mut ws: Ws, origin: String, p: Arc<Paylasilan>) {
     if let Some(s) = suren.take() {
         let _ = s.iptal.send(true);
     }
+    // Mimlet koptu: imleçler ve kapsül kalkar.
+    p.tarayici.katman_bagli(false);
     drop(giden_tx);
     // Süren komutun görevi `giden_tx`'in bir kopyasını tutar; onu beklemeden yazma görevi kapatılır ve yuva hemen boşalır
     // (güvenlik denetimi G1-16).

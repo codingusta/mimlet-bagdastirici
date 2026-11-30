@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // `tikla {hedef}`: tıklanabilir öğeyi bulur, görünür alana kaydırır ve merkezinin koordinatını döner; tıklamayı program
-// CDP fare olaylarıyla yapar. Merkezdeki öğe hedefin kendisi ya da içi değilse (üstü örtülü) tıklanmaz. CAPTCHA'ya
-// hiçbir zaman tıklanmaz.
-(function (M, hedef, koken) {
+// CDP fare olaylarıyla yapar. Merkezdeki öğe hedefin kendisi ya da içi değilse (üstü örtülü; Mimlet kapsülü de) tıklanmaz.
+// CAPTCHA'ya hiçbir zaman tıklanmaz. `kip`: `konum` yalnız hedefi bulup kaydırır ve merkezini döner (imleç oraya süzülür,
+// W-071); `tikla` denetler, bekçiyi kurar ve tıklamanın noktasını katmana bildirir (katman o noktaya düşen olayı düğme saymaz).
+(function (M, hedef, koken, kip) {
   'use strict';
   if (koken !== null && location.origin !== koken) return { kod: 'koken_degisti' };
   const SECICI = [
@@ -40,6 +41,7 @@
   const k = el.getBoundingClientRect();
   const x = k.left + k.width / 2;
   const y = k.top + k.height / 2;
+  if (kip === 'konum') return { kod: null, x, y };
   const ust = document.elementFromPoint(x, y);
   if (ust === null || !(ust === el || el.contains(ust))) return { kod: 'hedef_ortulu' };
   // Bekçi: tıklama bitene dek (en çok 3 sn) hedefin dışına düşen gerçek fare olayları pencerenin yakalama aşamasında durdurulur;
@@ -69,5 +71,6 @@
     for (const o of OLAYLAR) window.addEventListener(o, bekci, true);
     setTimeout(() => bitir({ kod: ortulu ? 'hedef_ortulu' : 'tiklanmadi' }), 3000);
   });
+  globalThis.__mimletYapayTik = { x, y, son: performance.now() + 3500 };
   return { kod: null, x, y };
 });
