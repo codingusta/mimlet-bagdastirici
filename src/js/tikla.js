@@ -3,7 +3,7 @@
 // CDP fare olaylarıyla yapar. Merkezdeki öğe hedefin kendisi ya da içi değilse (üstü örtülü; Mimlet kapsülü de) tıklanmaz.
 // CAPTCHA'ya hiçbir zaman tıklanmaz. `kip`: `konum` yalnız hedefi bulup kaydırır ve merkezini döner (imleç oraya süzülür,
 // W-071); `tikla` denetler, bekçiyi kurar ve tıklamanın noktasını katmana bildirir (katman o noktaya düşen olayı düğme saymaz).
-(function (M, hedef, koken, kip) {
+(function (M, hedef, koken, kip, birebir) {
   'use strict';
   if (koken !== null && location.origin !== koken) return { kod: 'koken_degisti' };
   const SECICI = [
@@ -33,7 +33,8 @@
   const adaylar = [...document.querySelectorAll(SECICI)].filter(
     (el) => M.gorunur(el) && !(el.disabled === true),
   );
-  const r = M.bul(hedef, adaylar, metni);
+  // W-072: izinle yapılan tıklamada yalnız birebir görünen ad (kartta onaylanan ad tıklanan öğenin adıdır).
+  const r = birebir === true ? M.bulBirebir(hedef, adaylar, metni) : M.bul(hedef, adaylar, metni);
   if (!r.el) return { kod: r.kod };
   const el = r.el;
   if (M.captcha(el)) return { kod: 'captcha' };

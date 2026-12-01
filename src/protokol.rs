@@ -212,6 +212,9 @@ pub struct YazArg {
     /// İsteğe bağlı: adımın izin verildiği köken; sayfanın o anki kökeni bu değilse hiçbir şey yazılmaz (`koken_degisti`).
     #[serde(default)]
     pub koken: Option<String>,
+    /// W-072: hedef yalnız alanın görünen tanımıyla birebir eşleşir (`name`, `id`, içeren eşleşme ve CSS seçici yok).
+    #[serde(default)]
+    pub birebir: bool,
 }
 
 /// `tikla` argümanları.
@@ -222,6 +225,9 @@ pub struct TiklaArg {
     /// İsteğe bağlı: adımın izin verildiği köken (`yaz` ile aynı kural).
     #[serde(default)]
     pub koken: Option<String>,
+    /// W-072: hedef yalnız öğenin görünen tanımıyla birebir eşleşir (`yaz` ile aynı kural).
+    #[serde(default)]
+    pub birebir: bool,
 }
 
 /// `kaydir` argümanları.

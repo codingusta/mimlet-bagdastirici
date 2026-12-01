@@ -4,7 +4,7 @@
 // denetim ve yazma aynı eşzamanlı çalışmadadır (arada sayfanın kodu çalışamaz). Alanın içeriği metinle değiştirilir.
 // `kip`: `konum` yalnız alanı bulur, denetler ve kaydırır; noktasını döner (imleç oraya süzülür, W-071; metin verilmez);
 // `yaz` yazar (bütün denetimler yeniden yapılır).
-(function (M, hedef, metin, sozcukler, obekler, koken, kip) {
+(function (M, hedef, metin, sozcukler, obekler, koken, kip, birebir) {
   'use strict';
   // İzin verilen köken verildiyse sayfa hâlâ o kökende olmalı (aynı eşzamanlı çalışmada, yazmadan önce).
   if (koken !== null && location.origin !== koken) return { kod: 'koken_degisti' };
@@ -43,7 +43,8 @@
   const adaylar = [...document.querySelectorAll('input, textarea, [contenteditable]')].filter(
     (el) => duzenlenebilir(el) && M.gorunur(el),
   );
-  const r = M.bul(hedef, adaylar);
+  // W-072: izinle yapılan yazmada yalnız birebir görünen ad (etiket, aria-label, placeholder, title).
+  const r = birebir === true ? M.bulBirebir(hedef, adaylar) : M.bul(hedef, adaylar);
   if (!r.el) return { kod: r.kod };
   const el = r.el;
   if (M.captcha(el)) return { kod: 'captcha' };

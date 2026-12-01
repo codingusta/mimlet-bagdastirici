@@ -81,6 +81,26 @@ const M = (() => {
     }
     return { kod: 'hedef_yok' };
   };
+  /**
+   * W-072 birebir eşleşme (izinle yapılan dış etkili adım): hedef yalnız öğenin kullanıcıya görünen tanımlarından biriyle (etiket,
+   * `aria-label`, `placeholder`, `title` ve tıklamada görünen yazı) yalın biçimde birebir aynı olmalı. `name`, `id`, içeren eşleşme
+   * ve CSS seçici kullanılmaz: kullanıcının kartta onayladığı ad, yapılan öğenin adıdır. Birden çok aday eşleşirse belirsizdir.
+   */
+  const bulBirebir = (hedef, adaylar, ekTanim) => {
+    const h = yalin(hedef);
+    const tan = (el) =>
+      [
+        ...etiketler(el),
+        el.getAttribute('aria-label'),
+        el.getAttribute('placeholder'),
+        el.getAttribute('title'),
+        ...(ekTanim ? ekTanim(el) : []),
+      ]
+        .filter((t) => typeof t === 'string' && t.trim() !== '')
+        .map(yalin);
+    const liste = adaylar.filter((el) => tan(el).includes(h));
+    return liste.length === 1 ? { el: liste[0] } : liste.length > 1 ? { kod: 'hedef_belirsiz' } : { kod: 'hedef_yok' };
+  };
   /** CAPTCHA kutusunun içinde ya da kendisi mi. */
   const captcha = (el) =>
     el.closest(
@@ -88,5 +108,5 @@ const M = (() => {
     ) !== null ||
     (el instanceof HTMLIFrameElement &&
       /recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(el.src));
-  return { yalin, sozcuklere, gorunur, tanimlar, bul, captcha };
+  return { yalin, sozcuklere, gorunur, tanimlar, bul, bulBirebir, captcha };
 })();

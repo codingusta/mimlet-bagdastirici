@@ -117,14 +117,18 @@ pub async fn yurut(
             {
                 return Err("arguman");
             }
-            kesilebilir(yaz(t, &a.hedef, &a.metin, a.koken.as_deref(), karakter), iptal).await
+            kesilebilir(
+                yaz(t, &a.hedef, &a.metin, a.koken.as_deref(), a.birebir, karakter),
+                iptal,
+            )
+            .await
         }
         "tikla" => {
             let a: TiklaArg = arguman(argumanlar)?;
             if !kisa(&a.hedef, HEDEF_EN_COK) || !koken_gecerli(&a.koken) {
                 return Err("arguman");
             }
-            kesilebilir(tikla(t, &a.hedef, a.koken.as_deref(), karakter), iptal).await
+            kesilebilir(tikla(t, &a.hedef, a.koken.as_deref(), a.birebir, karakter), iptal).await
         }
         "kaydir" => {
             let a: KaydirArg = arguman(argumanlar)?;
@@ -295,6 +299,7 @@ async fn yaz(
     hedef: &str,
     metin: &str,
     koken: Option<&str>,
+    birebir: bool,
     karakter: Option<&str>,
 ) -> Result<Value, Kod> {
     // Kart numarası, TC kimlik numarası ve hassas alan tanımı Chrome'a hiç gitmeden reddedilir.
@@ -321,6 +326,7 @@ async fn yaz(
                         json!(hassas::HASSAS_OBEK),
                         json!(koken),
                         json!("konum"),
+                        json!(birebir),
                     ],
                 ),
             )
@@ -352,6 +358,7 @@ async fn yaz(
                     json!(hassas::HASSAS_OBEK),
                     json!(koken),
                     json!("yaz"),
+                    json!(birebir),
                 ],
             ),
         )
@@ -367,14 +374,23 @@ async fn yaz(
 /// hedefi değiştirmesi tıklamayı başka öğeye düşüremez). CDP fare olayları sayfanın içine verilir; işletim sisteminin fare
 /// imleci hiç hareket etmez (T-2). Karakter verilmişse önce hedef bulunup imleç merkezine süzülür; denetim ve tıklama
 /// süzülmeden sonra, aynı adımda yapılır (süzülme sırasında kayan sayfada eski noktaya tıklanmaz).
-async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>, karakter: Option<&str>) -> Result<Value, Kod> {
+async fn tikla(
+    t: &Tarayici,
+    hedef: &str,
+    koken: Option<&str>,
+    birebir: bool,
+    karakter: Option<&str>,
+) -> Result<Value, Kod> {
     let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
     if karakter.is_some() {
         let v = t
             .js(
                 &cdp,
                 &sekme,
-                &ifade(TIKLA_JS, &[json!(hedef), json!(koken), json!("konum")]),
+                &ifade(
+                    TIKLA_JS,
+                    &[json!(hedef), json!(koken), json!("konum"), json!(birebir)],
+                ),
             )
             .await
             .map_err(hata)?;
@@ -389,7 +405,10 @@ async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>, karakter: Option<
             &cdp,
             &sekme,
             baglam,
-            &ifade(TIKLA_JS, &[json!(hedef), json!(koken), json!("tikla")]),
+            &ifade(
+                TIKLA_JS,
+                &[json!(hedef), json!(koken), json!("tikla"), json!(birebir)],
+            ),
             false,
         )
         .await
