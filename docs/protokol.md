@@ -8,6 +8,9 @@ Sürüm 2 (W-071) sürüm 1'e karakterlerin imleçlerini ve tek Başlat/Durdur k
 `karakter`, yeni `karakterler` ve `gorev` iletileri, yeni `dugme` olayı ve `duraklatildi` kodu (bölüm 3, 4, 5). Sürüm 1
 istemcisi 4426 ile reddedilir; yayın olmadığı için geçiş dönemi yoktur.
 
+W-072 sürüm 2'ye uyumlu eklemeler yaptı: `baglanti` komutu ve `yaz`/`tikla`'da isteğe bağlı `birebir` (bölüm 3). Komutu tanımayan program `komut_yok` döner; Mimlet bunu
+"bağlantı değil" sayar (kapalı başarısız: kullanıcıya sorulur). Sürüm değişmedi.
+
 ## 1. Bağlantı
 
 - Adres: `ws://127.0.0.1:47613/`. Program yalnız `127.0.0.1`'de dinler; dış ağdan erişilemez.
@@ -96,17 +99,32 @@ Mimlet'in `tarayici_*` araç şemalarıyla aynıdır; uzunluklar JavaScript dizg
 |---|---|---|
 | `ac` | `adres`: 1–2048 karakter | `{adres, koken, baslik}` |
 | `oku` | `{}` | `{adres, koken, baslik, metin, kesildi}`; `metin` görünen metin, en çok 50 000 karakter; `baslik` en çok 500 |
-| `yaz` | `hedef`: 1–500, `metin`: en çok 2000, isteğe bağlı `koken` | `{}`; alanın içeriği metinle değiştirilir |
-| `tikla` | `hedef`: 1–500, isteğe bağlı `koken` | `{}` |
+| `yaz` | `hedef`: 1–500, `metin`: en çok 2000, isteğe bağlı `koken` ve `birebir` | `{}`; alanın içeriği metinle değiştirilir |
+| `tikla` | `hedef`: 1–500, isteğe bağlı `koken` ve `birebir` | `{}` |
 | `kaydir` | `yon`: `asagi` ya da `yukari`; `miktar`: 1–10 (varsayılan 1) | `{y}` |
+| `baglanti` (W-072) | `adres`: 1–2048 karakter | `{var}`: adres o an açık sayfada bir bağlantı mı |
 | `durdur` | `{}` | `{durdurulan}`: süren bir komut kesildi mi |
 
 `hedef` alanın ya da öğenin görünen yazısı, etiketi, `placeholder`'ı, `aria-label`'ı, adı ya da kimliğidir; önce birebir,
 sonra içeren eşleşmeye, en son CSS seçiciye bakılır. Birden çok öğe eşleşirse `hedef_belirsiz`.
 
+`birebir: true` (W-072; Mimlet izinle yapılan her dış etkili adımda verir): hedef yalın biçimde (NFKC, biçim karakterleri
+yok, Türkçe küçük harf, boşluklar tek) yalnız öğenin kullanıcıya **görünen** adıyla birebir aynı olmalı: tıklamada görünen yazı
+(düğme değeri, resmin `alt`'ı), alanda görünen `<label>` ya da `placeholder`. `aria-label` ve `title` yalnız görünen adı
+olmayan öğede (simge düğmesi) sayılır. `name`, `id`, `aria-labelledby`, içeren eşleşme ve CSS seçici kullanılmaz; çerçeve
+(`iframe`) ve gölge DOM taşıyan öğe aday değildir (kullanıcının kartta onayladığı ad, yapılan öğenin adıdır). Bu alanı tanımayan
+eski program `arguman` döner (adım yapılmaz).
+
 `koken` (isteğe bağlı, `https://site.com` biçiminde): adımın izin verildiği köken. Verilirse program sayfanın o anki kökenini
 eylemle aynı eşzamanlı betikte denetler; tutmazsa hiçbir şey yapmaz ve `koken_degisti` döner (izin verilen sitede başlayan bir
-geçişten sonra eylem başka bir siteye düşmez). Mimlet dış etkili adımda iznin kökenini verir (W-072).
+geçişten sonra eylem başka bir siteye düşmez). Mimlet dış etkili adımda (`yaz`, `tikla`) her zaman iznin kökenini verir
+(W-072; kökensiz dış etkili adım programa gitmez).
+
+`baglanti` (W-072): sayfanın üst çerçevesindeki `a[href]` ve `area[href]` öğelerinin tarayıcının çözdüğü mutlak adresleri
+(`href`) verilen adresin `URL.href` biçimiyle **birebir** karşılaştırılır (en çok 20 000 öğe; yalıtılmış dünyada, sayfanın betiği
+sonucu değiştiremez). Sayfadaki metinde geçen adres, SVG bağlantısı ve sorgusu ya da yolu farklı adres bağlantı sayılmaz. İmleç
+hareket etmez, sayfa değişmez. Mimlet bunu okumadan sonra modelin açmak istediği adresin serbest mi yoksa kullanıcıya mı
+sorulacağına karar vermek için kullanır.
 
 `tikla` hedefi bulur, örtülü değilse merkezine gerçek fare olaylarıyla tıklar. Tıklama bitene dek (en çok 3 sn) hedefin dışına
 düşen fare olayları durdurulur: sayfa denetimden sonra hedefin üstüne başka bir öğe çıkarırsa tıklama ona gitmez ve

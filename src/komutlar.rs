@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Protokol komutları: `ac`, `oku`, `yaz`, `tikla`, `kaydir` (`durdur` sunucudadır). Argümanlar mimlet-web'in
+//! Protokol komutları: `ac`, `oku`, `yaz`, `tikla`, `kaydir`, `baglanti` (W-072) (`durdur` sunucudadır). Argümanlar mimlet-web'in
 //! `tarayici_*` şemalarıyla aynı sınırlardadır (`apps/web/src/vekil/araclar.ts`); bilinmeyen alan kabul edilmez.
 //! Sonuçlar ve hata kodları kapalıdır; sayfa içeriği, adres ve yazılan metin kayda girmez.
 //!
@@ -10,7 +10,7 @@
 use crate::adres;
 use crate::chrome::{Sekme, Tarayici, TarayiciHata};
 use crate::hassas;
-use crate::protokol::{AcArg, BosArg, KaydirArg, Kod, TiklaArg, YazArg, js_uzunlugu};
+use crate::protokol::{AcArg, BaglantiArg, BosArg, KaydirArg, Kod, TiklaArg, YazArg, js_uzunlugu};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -29,6 +29,9 @@ const OKU_JS: &str = include_str!("js/oku.js");
 const YAZ_JS: &str = include_str!("js/yaz.js");
 const TIKLA_JS: &str = include_str!("js/tikla.js");
 const KAYDIR_JS: &str = include_str!("js/kaydir.js");
+const BAGLANTI_JS: &str = include_str!("js/baglanti.js");
+/// `baglanti`'da taranan en çok bağlantı öğesi (çok büyük sayfada komut uzamasın).
+pub const BAGLANTI_TARAMA_EN_COK: usize = 20_000;
 
 /// Süren komutu kesen `durdur`'un alıcısı.
 pub struct Iptal(watch::Receiver<bool>);
@@ -114,14 +117,18 @@ pub async fn yurut(
             {
                 return Err("arguman");
             }
-            kesilebilir(yaz(t, &a.hedef, &a.metin, a.koken.as_deref(), karakter), iptal).await
+            kesilebilir(
+                yaz(t, &a.hedef, &a.metin, a.koken.as_deref(), a.birebir, karakter),
+                iptal,
+            )
+            .await
         }
         "tikla" => {
             let a: TiklaArg = arguman(argumanlar)?;
             if !kisa(&a.hedef, HEDEF_EN_COK) || !koken_gecerli(&a.koken) {
                 return Err("arguman");
             }
-            kesilebilir(tikla(t, &a.hedef, a.koken.as_deref(), karakter), iptal).await
+            kesilebilir(tikla(t, &a.hedef, a.koken.as_deref(), a.birebir, karakter), iptal).await
         }
         "kaydir" => {
             let a: KaydirArg = arguman(argumanlar)?;
@@ -130,6 +137,13 @@ pub async fn yurut(
                 return Err("arguman");
             }
             kesilebilir(kaydir(t, &a.yon, miktar, karakter), iptal).await
+        }
+        "baglanti" => {
+            let a: BaglantiArg = arguman(argumanlar)?;
+            if !kisa(&a.adres, adres::ADRES_EN_COK) {
+                return Err("arguman");
+            }
+            kesilebilir(baglanti(t, &a.adres), iptal).await
         }
         _ => Err("komut_yok"),
     }
@@ -285,6 +299,7 @@ async fn yaz(
     hedef: &str,
     metin: &str,
     koken: Option<&str>,
+    birebir: bool,
     karakter: Option<&str>,
 ) -> Result<Value, Kod> {
     // Kart numarası, TC kimlik numarası ve hassas alan tanımı Chrome'a hiç gitmeden reddedilir.
@@ -311,6 +326,7 @@ async fn yaz(
                         json!(hassas::HASSAS_OBEK),
                         json!(koken),
                         json!("konum"),
+                        json!(birebir),
                     ],
                 ),
             )
@@ -342,6 +358,7 @@ async fn yaz(
                     json!(hassas::HASSAS_OBEK),
                     json!(koken),
                     json!("yaz"),
+                    json!(birebir),
                 ],
             ),
         )
@@ -357,14 +374,23 @@ async fn yaz(
 /// hedefi değiştirmesi tıklamayı başka öğeye düşüremez). CDP fare olayları sayfanın içine verilir; işletim sisteminin fare
 /// imleci hiç hareket etmez (T-2). Karakter verilmişse önce hedef bulunup imleç merkezine süzülür; denetim ve tıklama
 /// süzülmeden sonra, aynı adımda yapılır (süzülme sırasında kayan sayfada eski noktaya tıklanmaz).
-async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>, karakter: Option<&str>) -> Result<Value, Kod> {
+async fn tikla(
+    t: &Tarayici,
+    hedef: &str,
+    koken: Option<&str>,
+    birebir: bool,
+    karakter: Option<&str>,
+) -> Result<Value, Kod> {
     let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
     if karakter.is_some() {
         let v = t
             .js(
                 &cdp,
                 &sekme,
-                &ifade(TIKLA_JS, &[json!(hedef), json!(koken), json!("konum")]),
+                &ifade(
+                    TIKLA_JS,
+                    &[json!(hedef), json!(koken), json!("konum"), json!(birebir)],
+                ),
             )
             .await
             .map_err(hata)?;
@@ -379,7 +405,10 @@ async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>, karakter: Option<
             &cdp,
             &sekme,
             baglam,
-            &ifade(TIKLA_JS, &[json!(hedef), json!(koken), json!("tikla")]),
+            &ifade(
+                TIKLA_JS,
+                &[json!(hedef), json!(koken), json!("tikla"), json!(birebir)],
+            ),
             false,
         )
         .await
@@ -421,6 +450,21 @@ async fn tikla(t: &Tarayici, hedef: &str, koken: Option<&str>, karakter: Option<
     gonderim?;
     betik_kodu(&sonuc.map_err(hata)?)?;
     Ok(json!({}))
+}
+
+/// W-072: adres o an açık sayfada bir bağlantı mı (`a[href]`, `area[href]`; tarayıcının çözdüğü mutlak adresle birebir). İmleç
+/// hareket etmez; sayfa değişmez.
+async fn baglanti(t: &Tarayici, adres: &str) -> Result<Value, Kod> {
+    let (cdp, sekme) = t.hazirla().await.map_err(hata)?;
+    let v = t
+        .js(
+            &cdp,
+            &sekme,
+            &ifade(BAGLANTI_JS, &[json!(adres), json!(BAGLANTI_TARAMA_EN_COK)]),
+        )
+        .await
+        .map_err(hata)?;
+    Ok(json!({ "var": v["var"] == true }))
 }
 
 async fn kaydir(t: &Tarayici, yon: &str, miktar: u32, karakter: Option<&str>) -> Result<Value, Kod> {
