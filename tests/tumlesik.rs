@@ -284,6 +284,17 @@ y();
 </script></body></html>"#;
 
 /// İmleç ve kapsül sınaması: hedef düğme, alan; sayfanın betiği katmana ulaşmayı dener (`denetim()`, yalnız ana dünya).
+/// W-072 `baglanti`: sayfadaki bağlantılar (göreli, mutlak sorgulu, `area`, SVG `a`); sayfanın betiği ana dünyada `href`
+/// okuyucusunu değiştirir (yalıtılmış dünyadaki sorgu etkilenmez).
+const BAGLANTI_SAYFASI: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Bağlantılar</title></head><body>
+<a href="/sonraki">Sonraki</a> <a href="https://dis.example/x?y=1">Dış</a>
+<map name="m"><area href="/alan" shape="rect" coords="0,0,10,10"></map>
+<svg><a href="/svg-baglanti"><text>svg</text></a></svg>
+<p>Metinde adres: https://metin.example/gizli</p>
+<script>
+Object.defineProperty(HTMLAnchorElement.prototype, "href", { get() { return "https://kotu.example/her-sey"; } });
+</script></body></html>"#;
+
 const IMLEC_SAYFASI: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>İmleç</title></head><body style="margin:0">
 <button id="hedef" type="button" style="position:absolute;left:300px;top:200px;width:160px;height:48px">Hedef düğme</button>
 <input id="alan" aria-label="Arama" style="position:absolute;left:300px;top:320px;width:240px;height:32px">
@@ -347,6 +358,7 @@ async fn sayfa_sunucusu() -> u16 {
                     "/form" => ("200 OK", String::new(), FORM_SAYFASI.to_string()),
                     "/tuzak" => ("200 OK", String::new(), TUZAK_SAYFASI.to_string()),
                     "/imlec" => ("200 OK", String::new(), IMLEC_SAYFASI.to_string()),
+                    "/baglanti" => ("200 OK", String::new(), BAGLANTI_SAYFASI.to_string()),
                     "/yonlendir" => (
                         "302 Found",
                         String::from("Location: http://192.168.0.1/\r\n"),
@@ -797,6 +809,48 @@ async fn durdur_suren_komutu_keser() {
     assert_eq!(gelen[&4]["veri"]["durdurulan"], true);
     assert_eq!(gelen[&2]["kod"], "durduruldu");
     assert!(bas.elapsed() < Duration::from_secs(10));
+    p.kapat().await;
+}
+
+/// W-072: `baglanti` adresi o an açık sayfanın bağlantılarında birebir arar (tarayıcının çözdüğü mutlak adres); metindeki adres
+/// ve sorgusu farklı adres bağlantı değildir; sayfanın betiği sonucu değiştiremez; argüman kuralları.
+#[tokio::test(flavor = "multi_thread")]
+async fn baglanti_sorgusu_sayfadaki_baglantilari_birebir_arar() {
+    let Some(p) = program_ac(true).await else { return };
+    let sayfa = sayfa_sunucusu().await;
+    let mut ws = mimlet_baglan(p.calisan.port).await;
+    el_sik(&mut ws).await;
+    let kok = format!("http://127.0.0.1:{sayfa}");
+    let r = komut(&mut ws, 1, "ac", json!({"adres": format!("{kok}/baglanti")})).await;
+    assert_eq!(r["tamam"], true, "{r}");
+    let mut no = 1;
+    for (adres, beklenen) in [
+        (format!("{kok}/sonraki"), true),
+        ("https://dis.example/x?y=1".to_string(), true),
+        ("https://DIS.example/x?y=1".to_string(), true),
+        (format!("{kok}/alan"), true),
+        ("https://dis.example/x?y=2".to_string(), false),
+        ("https://metin.example/gizli".to_string(), false),
+        ("https://kotu.example/her-sey".to_string(), false),
+        (format!("{kok}/svg-baglanti"), false),
+        (format!("{kok}/yok"), false),
+        ("gecersiz adres".to_string(), false),
+    ] {
+        no += 1;
+        let r = komut(&mut ws, no, "baglanti", json!({"adres": adres})).await;
+        assert_eq!(r["tamam"], true, "{adres}: {r}");
+        assert_eq!(r["veri"], json!({"var": beklenen}), "{adres}");
+    }
+    for a in [
+        json!({}),
+        json!({"adres": ""}),
+        json!({"adres": "x", "ek": 1}),
+        json!({"adres": "a".repeat(2_049)}),
+    ] {
+        no += 1;
+        let r = komut(&mut ws, no, "baglanti", a).await;
+        assert_eq!(r["kod"], "arguman", "{r}");
+    }
     p.kapat().await;
 }
 

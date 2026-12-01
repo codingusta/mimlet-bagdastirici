@@ -191,6 +191,13 @@ pub struct AcArg {
     pub adres: String,
 }
 
+/// `baglanti` argümanları (W-072): sayfada aranan bağlantının adresi.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaglantiArg {
+    pub adres: String,
+}
+
 /// `oku` ve `durdur` argümanları (boş nesne).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
