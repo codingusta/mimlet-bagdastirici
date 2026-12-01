@@ -39,6 +39,15 @@ pub enum CdpHata {
 
 type Bekleyenler = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpHata>>>>>;
 
+/// Dinleyenlere hiç verilmeyen olaylar. `Runtime.enable` (yalnız katmanın ayrı bağlantısında; bağlama için gerekir, W-071)
+/// sayfanın her konsol iletisini, istisnasını ve yürütme bağlamını olay olarak gönderir: sayfa bunlarla olay kanalını taşırıp
+/// düğme bildirimlerini kaçırtamasın. `Runtime` olaylarından yalnız `Runtime.bindingCalled` geçer; büyük iletiler ayrıştırılmadan
+/// atılır. İleti sınırını aşan dev bir konsol iletisi bağlantıyı koparır: bu yüzden `Runtime` ana (denetim) bağlantısında hiç
+/// açılmaz; katman bağlantısı koparsa yeniden kurulur, o sürede basmalar yoklamayla gelir (güvenlik denetimi G3-2, G4-2).
+fn gurultulu(method: &str) -> bool {
+    method.starts_with("Runtime.") && method != "Runtime.bindingCalled"
+}
+
 pub struct Cdp {
     gonderici: mpsc::UnboundedSender<String>,
     bekleyen: Bekleyenler,
@@ -86,6 +95,15 @@ impl Cdp {
                 let Message::Text(metin) = ileti else {
                     continue;
                 };
+                // Chrome olayı `{"method":"…` ile başlatır: gürültülü olay ayrıştırılmadan atılır (büyük konsol iletileri).
+                if let Some(m) = metin
+                    .as_str()
+                    .strip_prefix("{\"method\":\"")
+                    .and_then(|s| s.split('"').next())
+                    && gurultulu(m)
+                {
+                    continue;
+                }
                 let Ok(v) = serde_json::from_str::<Value>(metin.as_str()) else {
                     continue;
                 };
@@ -99,6 +117,9 @@ impl Cdp {
                         let _ = tx.send(sonuc);
                     }
                 } else if let Some(m) = v.get("method").and_then(Value::as_str) {
+                    if gurultulu(m) {
+                        continue;
+                    }
                     let _ = o.send(Olay {
                         method: m.to_string(),
                         params: v.get("params").cloned().unwrap_or(Value::Null),
