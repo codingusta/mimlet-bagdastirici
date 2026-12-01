@@ -108,11 +108,12 @@ Mimlet'in `tarayici_*` araç şemalarıyla aynıdır; uzunluklar JavaScript dizg
 `hedef` alanın ya da öğenin görünen yazısı, etiketi, `placeholder`'ı, `aria-label`'ı, adı ya da kimliğidir; önce birebir,
 sonra içeren eşleşmeye, en son CSS seçiciye bakılır. Birden çok öğe eşleşirse `hedef_belirsiz`.
 
-`birebir: true` (W-072; Mimlet izinle yapılan her dış etkili adımda verir): hedef yalnız öğenin kullanıcıya görünen
-tanımlarından biriyle (etiket, `aria-label`, `placeholder`, `title`; tıklamada görünen yazı, düğme değeri, resmin `alt`'ı)
-yalın biçimde (NFKC, biçim karakterleri yok, Türkçe küçük harf, boşluklar tek) birebir aynı olmalı; `name`, `id`, içeren
-eşleşme ve CSS seçici kullanılmaz (kullanıcının kartta onayladığı ad, yapılan öğenin adıdır). Bu alanı tanımayan eski program
-`arguman` döner (adım yapılmaz).
+`birebir: true` (W-072; Mimlet izinle yapılan her dış etkili adımda verir): hedef yalın biçimde (NFKC, biçim karakterleri
+yok, Türkçe küçük harf, boşluklar tek) yalnız öğenin kullanıcıya **görünen** adıyla birebir aynı olmalı: tıklamada görünen yazı
+(düğme değeri, resmin `alt`'ı), alanda görünen `<label>` ya da `placeholder`. `aria-label` ve `title` yalnız görünen adı
+olmayan öğede (simge düğmesi) sayılır. `name`, `id`, `aria-labelledby`, içeren eşleşme ve CSS seçici kullanılmaz; çerçeve
+(`iframe`) ve gölge DOM taşıyan öğe aday değildir (kullanıcının kartta onayladığı ad, yapılan öğenin adıdır). Bu alanı tanımayan
+eski program `arguman` döner (adım yapılmaz).
 
 `koken` (isteğe bağlı, `https://site.com` biçiminde): adımın izin verildiği köken. Verilirse program sayfanın o anki kökenini
 eylemle aynı eşzamanlı betikte denetler; tutmazsa hiçbir şey yapmaz ve `koken_degisti` döner (izin verilen sitede başlayan bir

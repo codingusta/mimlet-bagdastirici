@@ -82,22 +82,26 @@ const M = (() => {
     return { kod: 'hedef_yok' };
   };
   /**
-   * W-072 birebir eşleşme (izinle yapılan dış etkili adım): hedef yalnız öğenin kullanıcıya görünen tanımlarından biriyle (etiket,
-   * `aria-label`, `placeholder`, `title` ve tıklamada görünen yazı) yalın biçimde birebir aynı olmalı. `name`, `id`, içeren eşleşme
-   * ve CSS seçici kullanılmaz: kullanıcının kartta onayladığı ad, yapılan öğenin adıdır. Birden çok aday eşleşirse belirsizdir.
+   * W-072 birebir eşleşme (izinle yapılan dış etkili adım): hedef yalın biçimde yalnız öğenin kullanıcıya **görünen** adıyla aynı
+   * olmalı: tıklamada görünen yazı (değer, resmin `alt`'ı), alanda görünen etiket (`<label>`) ya da `placeholder`. `aria-label` ve
+   * `title` yalnız görünen adı olmayan öğede (simge düğmesi) sayılır (güvenlik denetimi G6-2: görünen yazısı "Hesabımı sil" olan
+   * düğme `aria-label="Kapat"` ile bulunamaz). `name`, `id`, `aria-labelledby`, içeren eşleşme ve CSS seçici kullanılmaz;
+   * çerçeve (`iframe`, G6-3) ve gölge DOM taşıyan öğe aday değildir. Kullanıcının kartta onayladığı ad, yapılan öğenin adıdır.
    */
-  const bulBirebir = (hedef, adaylar, ekTanim) => {
+  const bulBirebir = (hedef, adaylar, gorunenYazi) => {
     const h = yalin(hedef);
-    const tan = (el) =>
-      [
-        ...etiketler(el),
-        el.getAttribute('aria-label'),
+    const dolu = (t) => typeof t === 'string' && t.trim() !== '';
+    const tan = (el) => {
+      if (el instanceof HTMLIFrameElement || el.shadowRoot !== null) return [];
+      const etiket = el.labels ? [...el.labels].filter(gorunur).map((l) => l.innerText) : [];
+      const gorunen = [
+        ...(gorunenYazi ? gorunenYazi(el) : []),
+        ...etiket,
         el.getAttribute('placeholder'),
-        el.getAttribute('title'),
-        ...(ekTanim ? ekTanim(el) : []),
-      ]
-        .filter((t) => typeof t === 'string' && t.trim() !== '')
-        .map(yalin);
+      ].filter(dolu);
+      const adlar = gorunen.length > 0 ? gorunen : [el.getAttribute('aria-label'), el.getAttribute('title')].filter(dolu);
+      return adlar.map(yalin);
+    };
     const liste = adaylar.filter((el) => tan(el).includes(h));
     return liste.length === 1 ? { el: liste[0] } : liste.length > 1 ? { kod: 'hedef_belirsiz' } : { kod: 'hedef_yok' };
   };

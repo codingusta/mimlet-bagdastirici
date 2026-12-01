@@ -298,8 +298,12 @@ Object.defineProperty(HTMLAnchorElement.prototype, "href", { get() { return "htt
 /// W-072 `birebir`: görünen adı uzun ödeme düğmesi (kimliği ve adı başka), etiketli alan (adı başka).
 const BIREBIR_SAYFASI: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Birebir</title></head><body>
 <button id="placeYourOrder1" name="siparis" onclick="document.title='odendi'">Siparişi Onayla ve Öde (4.999 TL)</button>
-<button title="Taslağı kaydet" onclick="document.title='kaydedildi'">💾</button>
+<button title="Taslağı kaydet" onclick="document.title='kaydedildi'"><svg width="16" height="16"><rect width="16" height="16"></rect></svg></button>
 <label>Ad <input name="kullanici_adi" id="ad-alani"></label>
+<button aria-label="Kapat" onclick="document.title='silindi'">Hesabımı sil</button>
+<button title="Yardım" onclick="document.title='alindi'">Satın al</button>
+<span id="gizli-ad" hidden>Gizli ad</span><button aria-labelledby="gizli-ad" onclick="document.title='gizli'">Görünür ad</button>
+<iframe title="Devam et" srcdoc="<button>Abone ol</button>" width="200" height="60"></iframe>
 </body></html>"#;
 
 const IMLEC_SAYFASI: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>İmleç</title></head><body style="margin:0">
@@ -885,6 +889,11 @@ async fn birebir_eslesme_yalniz_gorunen_ad() {
         "siparis",
         "#placeYourOrder1",
         "button",
+        // G6-2: görünen yazısı olan öğede aria-label, title ve aria-labelledby sayılmaz; G6-3: çerçeve aday değildir.
+        "Kapat",
+        "Yardım",
+        "Gizli ad",
+        "Devam et",
     ] {
         no += 1;
         let r = komut(&mut ws, no, "tikla", json!({"hedef": hedef, "birebir": true})).await;
