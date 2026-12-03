@@ -62,9 +62,9 @@ Get-FileHash .\mimlet-bagdastirici.exe -Algorithm SHA256
 ### Genel anahtar / Public key
 
 Program, Mimlet sunucusunun eşleşme belirtecini doğrulamak için sunucunun Ed25519 anahtarının genel yarısını içinde taşır
-(`yayin/genel-anahtar.txt`; sır değildir). Sunucunun anahtarı değişirse eski sürüm bağlanamaz: yeni sürüm gerekir.
-Geliştirme ve sınamada ek anahtar `--genel-anahtar <base64url>` ile verilir.
+(`yayin/genel-anahtar.txt`; sır değildir) ve yalnız ona güvenir. Sunucunun anahtarı değişirse eski sürüm bağlanamaz: yeni
+sürüm gerekir. Ek anahtar (`--genel-anahtar`) yalnız sınama derlemesinde (`--features sinama`) vardır.
 
 The program carries the public half of the Mimlet server's Ed25519 key (`yayin/genel-anahtar.txt`; not a secret) to verify
-pairing tokens. If the server key changes, older releases cannot connect and a new release is needed. For development and
-testing an extra key can be given with `--genel-anahtar <base64url>`.
+pairing tokens and trusts only that key. If the server key changes, older releases cannot connect and a new release is
+needed. An extra key (`--genel-anahtar`) exists only in the test build (`--features sinama`).

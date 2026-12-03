@@ -2,8 +2,9 @@
 # Genel anahtar sır değildir. Yayın derlemesine girer (src/ayarlar.rs, include_str!): program argümansız (çift tıklamayla)
 # açılır. Anahtar değişirse yeni sürüm gerekir; eski sürüm yeni anahtarla imzalanan belirteci kabul etmez.
 # Özel yarısı yalnız Mimlet sunucusunun .env'indeki BAGDASTIRICI_IMZA_ANAHTARI'ndadır; depoya girmez.
-# "#" ile başlayan ve boş satırlar okunmaz. Anahtar satırı yoksa program yalnız --genel-anahtar ile açılır.
+# "#" ile başlayan ve boş satırlar okunmaz. Tam bir anahtar satırı olmalı; yoksa ya da biçimi bozuksa derleme durur.
+# Yayın derlemesi yalnız bu anahtara güvenir; ek anahtar yalnız sınama derlemesinde (--features sinama) verilir.
 #
 # Public half of the Ed25519 key with which the Mimlet server signs pairing tokens (32 bytes, unpadded base64url, one line).
-# Not a secret; built into the release binary. A key change needs a new release.
+# Not a secret; built into the release binary, which trusts only this key. A key change needs a new release.
 4scwY4juT-7ymB7dqcjQCPUgdAV1TxLKFeOYVz7l6aU

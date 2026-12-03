@@ -9,7 +9,11 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Ek anahtar ortam değişkeni yalnız sınama derlemesinde okunur; yayın derlemesi yalnız gömülü anahtara güvenir.
+    #[cfg(feature = "sinama")]
     let ortam = std::env::var(ayarlar::ANAHTAR_DEGISKENI).ok();
+    #[cfg(not(feature = "sinama"))]
+    let ortam = None;
     let a = match ayarlar::coz(
         std::env::args().skip(1).collect(),
         ortam,
