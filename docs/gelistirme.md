@@ -21,11 +21,23 @@ cargo build --features sinama         # sınama derlemesi
 ## Çalıştırma
 
 ```sh
-mimlet-bagdastirici --genel-anahtar <base64url>
+mimlet-bagdastirici                               # yayın anahtarı derlemedeyse (çift tıklama)
+mimlet-bagdastirici --genel-anahtar <base64url>   # ek anahtar (geliştirme ve sınama sunucusu)
 ```
 
 Genel anahtar, Mimlet sunucusunun `BAGDASTIRICI_IMZA_ANAHTARI` özel anahtarının genel yarısıdır (32 bayt, dolgusuz
-base64url). Sınama derlemesinin ek bayrakları: `--port <n>`, `--profil <klasör>`, `--basliksiz`, `--ek-koken <köken>`,
+base64url). Yayın anahtarı `yayin/genel-anahtar.txt`'tedir ve `include_str!` ile derlemeye girer (`src/ayarlar.rs`); dosyada
+`#` ile başlayan ve boş satırlar okunmaz, bozuk satır programı açtırmaz. Dosyada anahtar satırı yoksa program yalnız
+`--genel-anahtar` (ya da `MIMLET_BAGDASTIRICI_GENEL_ANAHTAR`) ile açılır. `--genel-anahtar` gömülü anahtara eklenir. Anahtar
+değişirse yeni sürüm gerekir. Depodaki anahtar 03.12.2026'da üretildi; özel yarısı yalnız Mimlet sunucusunun `.env`'indedir.
+`depodaki_anahtar_dosyasi_gecerli` sınaması dosyada tam bir geçerli anahtar ister. İzinli kökenler `src/koken.rs`'teki `VARSAYILAN_KOKENLER`'dir (`http://localhost:5173`,
+`http://localhost:4173`; yayın alanı adı belli olunca yeni sürüm).
+
+Açılamazsa (anahtar yok ya da bozuk, bilinmeyen bayrak, port dolu) neden iki dilde yazılır; konsol penceresi yalnız bu
+programınsa (çift tıklama; `GetConsoleProcessList` 1) ve standart girdi konsolsa program Enter'ı bekler. Komut satırından ya
+da başka bir programdan (standart girdi boru ya da kapalı) açılınca beklemez.
+
+Sınama derlemesinin ek bayrakları: `--port <n>`, `--profil <klasör>`, `--basliksiz`, `--ek-koken <köken>`,
 `--yerel-sayfa` (yalnız `127.0.0.1` sayfaları), `--stdin-izle` (standart girdi kapanınca Chrome'u kapatıp çık).
 
 ## Denetim

@@ -2,9 +2,11 @@
 //! Komut satırı ve ortam değişkenleri.
 //!
 //! Yayın derlemesi:
+//! - Gömülü genel anahtar (`yayin/genel-anahtar.txt`, `include_str!`): Mimlet sunucusunun eşleşme belirtecini imzalayan
+//!   Ed25519 anahtarının genel yarısı. Genel anahtar sır değildir; dosya depoda incelenebilir. Dosyada anahtar satırı
+//!   varsa program argümansız (çift tıklamayla) açılır. Anahtar değişirse yeni sürüm gerekir.
 //! - `--genel-anahtar <base64url>` (birden çok kez verilebilir) ya da `MIMLET_BAGDASTIRICI_GENEL_ANAHTAR` (virgülle
-//!   ayrılmış): Mimlet sunucusunun eşleşme belirtecini imzalayan Ed25519 anahtarının genel yarısı. Genel anahtar sır
-//!   değildir; yayın anahtarı ileride derlemeye girer.
+//!   ayrılmış): gömülü anahtara ek anahtar (geliştirme ve sınama sunucusu kendi anahtarıyla imzalar).
 //! - `--chrome <yol>`: Chrome standart yolda değilse.
 //!
 //! Yalnız sınama derlemesi (`--features sinama`): `--port`, `--profil`, `--basliksiz`, `--ek-koken`, `--yerel-sayfa`,
@@ -21,7 +23,27 @@ use std::path::PathBuf;
 /// Genel anahtarın ortam değişkeni.
 pub const ANAHTAR_DEGISKENI: &str = "MIMLET_BAGDASTIRICI_GENEL_ANAHTAR";
 
-const KULLANIM: &str = "Kullanım / Usage: mimlet-bagdastirici --genel-anahtar <base64url> [--chrome <yol>]";
+/// Derlemeye giren genel anahtar dosyası (`yayin/genel-anahtar.txt`): anahtar satırları; `#` ile başlayan ve boş satırlar
+/// okunmaz.
+pub const GENEL_ANAHTAR_DOSYASI: &str = include_str!("../yayin/genel-anahtar.txt");
+
+const KULLANIM: &str = "Kullanım / Usage: mimlet-bagdastirici [--genel-anahtar <base64url>] [--chrome <yol>]";
+
+/// Gömülü anahtar dosyasının anahtar satırları. Bozuk satır varsa program açılmaz (yanlış derleme sessizce çalışmaz).
+pub fn gomulu_anahtarlar(metin: &str) -> Result<Vec<VerifyingKey>, String> {
+    metin
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .map(|s| {
+            genel_anahtar_coz(s).ok_or_else(|| {
+                String::from(
+                    "Programa gömülü genel anahtar bozuk; programı yeniden indir. / The built-in public key is corrupt; download the program again.",
+                )
+            })
+        })
+        .collect()
+}
 
 fn anahtar_ekle(liste: &mut Vec<VerifyingKey>, metin: &str) -> Result<(), String> {
     let a = genel_anahtar_coz(metin).ok_or_else(|| {
@@ -31,9 +53,10 @@ fn anahtar_ekle(liste: &mut Vec<VerifyingKey>, metin: &str) -> Result<(), String
     Ok(())
 }
 
-/// Bayrakları ve ortamı ayarlara çevirir. Hata iletisi değer içermez.
-pub fn coz(argumanlar: Vec<String>, ortam_anahtari: Option<String>) -> Result<Ayarlar, String> {
-    let mut anahtarlar: Vec<VerifyingKey> = Vec::new();
+/// Bayrakları, ortamı ve gömülü anahtar dosyasını (`gomulu`; programda `GENEL_ANAHTAR_DOSYASI`) ayarlara çevirir. Hata
+/// iletisi değer içermez.
+pub fn coz(argumanlar: Vec<String>, ortam_anahtari: Option<String>, gomulu: &str) -> Result<Ayarlar, String> {
+    let mut anahtarlar: Vec<VerifyingKey> = gomulu_anahtarlar(gomulu)?;
     let mut chrome_yolu: Option<PathBuf> = None;
     #[allow(unused_mut)]
     let mut port = PORT;
@@ -89,7 +112,7 @@ pub fn coz(argumanlar: Vec<String>, ortam_anahtari: Option<String>) -> Result<Ay
     }
     if anahtarlar.is_empty() {
         return Err(format!(
-            "Genel anahtar verilmedi (--genel-anahtar ya da {ANAHTAR_DEGISKENI}). / No public key given.\n{KULLANIM}"
+            "Bu derlemede genel anahtar yok; --genel-anahtar ya da {ANAHTAR_DEGISKENI} ver. / This build has no public key; give --genel-anahtar or {ANAHTAR_DEGISKENI}.\n{KULLANIM}"
         ));
     }
     let profil = match profil {
@@ -135,12 +158,26 @@ mod sinama {
         a.iter().map(|s| s.to_string()).collect()
     }
 
+    /// Gömülü anahtar dosyası biçiminde metin (yorum, boş satır, CRLF, boşluk).
+    fn dosya(anahtarlar: &[String]) -> String {
+        let mut m = String::from("# yorum\r\n\r\n");
+        for a in anahtarlar {
+            m.push_str(&format!("  {a}  \r\n"));
+        }
+        m
+    }
+
     #[test]
     fn anahtar_zorunlu() {
-        assert!(coz(v(&[]), None).is_err());
-        let a = coz(v(&["--genel-anahtar", &anahtar(), "--profil-yok-bayrak"]), None);
+        assert!(coz(v(&[]), None, "").is_err());
+        assert!(coz(v(&[]), None, &dosya(&[])).is_err());
+        let a = coz(
+            v(&["--genel-anahtar", &anahtar(), "--profil-yok-bayrak"]),
+            None,
+            "",
+        );
         assert!(a.is_err());
-        let a = coz(v(&["--genel-anahtar", &anahtar()]), None).unwrap();
+        let a = coz(v(&["--genel-anahtar", &anahtar()]), None, "").unwrap();
         assert_eq!(a.port, PORT);
         assert_eq!(a.anahtarlar.len(), 1);
         assert_eq!(
@@ -150,9 +187,48 @@ mod sinama {
                 .map(|s| s.to_string())
                 .collect::<Vec<_>>()
         );
-        let a = coz(v(&[]), Some(format!("{}, {}", anahtar(), anahtar()))).unwrap();
+        let a = coz(v(&[]), Some(format!("{}, {}", anahtar(), anahtar())), "").unwrap();
         assert_eq!(a.anahtarlar.len(), 2);
-        assert!(coz(v(&["--genel-anahtar", "bozuk"]), None).is_err());
+        assert!(coz(v(&["--genel-anahtar", "bozuk"]), None, "").is_err());
+    }
+
+    #[test]
+    fn gomulu_anahtarla_argumansiz_acilir() {
+        // Çift tıklama: argüman ve ortam yok, anahtar derlemede.
+        let a = coz(v(&[]), None, &dosya(&[anahtar()])).unwrap();
+        assert_eq!(a.anahtarlar.len(), 1);
+        assert_eq!(a.port, PORT);
+        // `--genel-anahtar` ve ortam gömülü anahtara eklenir.
+        let a = coz(
+            v(&["--genel-anahtar", &anahtar()]),
+            Some(anahtar()),
+            &dosya(&[anahtar()]),
+        )
+        .unwrap();
+        assert_eq!(a.anahtarlar.len(), 3);
+        // Bozuk gömülü satır: program açılmaz (bayrakla da).
+        let kesik = anahtar()[1..].to_string();
+        for bozuk in ["bozuk", "AAAA", kesik.as_str()] {
+            let m = dosya(&[anahtar(), bozuk.to_string()]);
+            assert!(coz(v(&[]), None, &m).is_err(), "{bozuk}");
+            assert!(
+                coz(v(&["--genel-anahtar", &anahtar()]), None, &m).is_err(),
+                "{bozuk}"
+            );
+        }
+    }
+
+    #[test]
+    fn depodaki_anahtar_dosyasi_gecerli() {
+        // Derlemeye giren dosyada tam bir yayın anahtarı vardır ve geçerli Ed25519 genel anahtarıdır: yayın derlemesi
+        // argümansız (çift tıklamayla) açılır.
+        let a = gomulu_anahtarlar(GENEL_ANAHTAR_DOSYASI).unwrap();
+        assert_eq!(a.len(), 1, "tek yayın anahtarı beklenir");
+        // Gömülü anahtarla, argümansız ve ortamsız ayar kurulur.
+        assert_eq!(
+            coz(v(&[]), None, GENEL_ANAHTAR_DOSYASI).unwrap().anahtarlar.len(),
+            1
+        );
     }
 
     #[cfg(not(feature = "sinama"))]
@@ -167,7 +243,7 @@ mod sinama {
             "--stdin-izle",
         ] {
             assert!(
-                coz(v(&["--genel-anahtar", &anahtar(), b, "1"]), None).is_err(),
+                coz(v(&["--genel-anahtar", &anahtar(), b, "1"]), None, "").is_err(),
                 "{b}"
             );
         }
@@ -190,6 +266,7 @@ mod sinama {
                 "gecici",
             ]),
             None,
+            "",
         )
         .unwrap();
         assert_eq!(a.port, 0);
@@ -198,7 +275,8 @@ mod sinama {
         assert!(
             coz(
                 v(&["--genel-anahtar", &anahtar(), "--ek-koken", "http://x/"]),
-                None
+                None,
+                ""
             )
             .is_err()
         );
